@@ -77,8 +77,11 @@ data class Campaign(
             }
             val start = from.getJSONArray("starts").getLong(0)
             val end =
-                from.get("end").let {
-                    if (it == JSONObject.NULL) null else (it as Int).toLong()
+                when (val value = from.get("end")) {
+                    JSONObject.NULL -> null
+                    is Int -> value.toLong()
+                    is Long -> value
+                    else -> throw JSONException("Campaign end must be an integer epoch second or null.")
                 }
 
             val messageObject = from.getJSONObject("message")

@@ -174,24 +174,19 @@ object InAppMessageManager {
 
     private fun isReEligibleCampaign(
         campaignId: String,
-        delay: Int?,
-        now: Int,
+        displayTime: Long,
     ): Boolean {
-        val hiddenUntil = userData.campaignHiddenUntil[campaignId]
+        val hiddenUntil = userData.campaignHiddenUntil[campaignId]?.toLong()
         if (hiddenUntil != null && hiddenUntil < 0) {
             return false // Infinitely hidden
         }
-
-        val sanitizedDelay = delay ?: 0
-        val displayTime = now + sanitizedDelay
 
         return (hiddenUntil == null) || (displayTime >= hiddenUntil)
     }
 
     private fun isTemplateHiddenByUser(
         templateName: String,
-        delay: Int?,
-        now: Int,
+        displayTime: Long,
     ): Boolean {
         val userProperties = userData.userProperties
 
@@ -204,11 +199,8 @@ object InAppMessageManager {
         // New
         userProperties["hide_in_app_message_until_$templateName"]?.let {
             if (it is Int) {
-                val sanitizedDelay = delay ?: 0
-                val displayTime = now + sanitizedDelay
-
                 if (it < 0) return true // Infinitely hidden
-                if (displayTime < it) return true // Hidden until a certain time
+                if (displayTime < it.toLong()) return true // Hidden until a certain time
             }
         }
 
@@ -432,7 +424,7 @@ object InAppMessageManager {
         evaluationAt: Long,
         kstDate: String,
     ): List<Campaign> {
-        val now = (evaluationAt / 1_000).toInt()
+        val now = evaluationAt / 1_000
         val evaluationContext by lazy(LazyThreadSafetyMode.NONE) {
             EvaluationContext(
                 evaluationAt = evaluationAt,
@@ -512,7 +504,7 @@ object InAppMessageManager {
         campaign: Campaign,
         externalUserId: String?,
         event: EventSnapshot,
-        now: Int,
+        now: Long,
     ): Boolean {
         val templateName = campaign.message.templateName ?: return false
         if (campaign.start > now || (campaign.end != null && campaign.end < now)) return false
@@ -523,7 +515,8 @@ object InAppMessageManager {
             if (externalUserId !in campaign.whitelist!!) return false
         }
 
-        return isReEligibleCampaign(campaign.id, campaign.delay, now) && !isTemplateHiddenByUser(templateName, campaign.delay, now)
+        val displayTime = now + (campaign.delay ?: 0).toLong()
+        return isReEligibleCampaign(campaign.id, displayTime) && !isTemplateHiddenByUser(templateName, displayTime)
     }
 
     private fun checkCancellationConditions(event: EventSnapshot) {

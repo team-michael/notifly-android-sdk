@@ -378,8 +378,70 @@ class InAppMessageManagerTest {
             }
         }
 
+    @Test
+    fun `campaign start is checked after the signed 32 bit epoch boundary`() =
+        runTest {
+            mockkObject(NotiflyTimerUtil)
+            try {
+                every { NotiflyTimerUtil.getTimestampMillis() } returns 2_147_483_648_000L
+                assertWireCampaignSchedules(wire = popupCampaignWire().put("starts", JSONArray().put(2_147_483_648L)))
+                assertWireCampaignSchedules(
+                    wire = popupCampaignWire().put("starts", JSONArray().put(2_147_483_649L)),
+                    expected = false,
+                )
+            } finally {
+                unmockkObject(NotiflyTimerUtil)
+            }
+        }
+
+    @Test
+    fun `campaign end beyond the signed 32 bit epoch boundary is inclusive`() =
+        runTest {
+            mockkObject(NotiflyTimerUtil)
+            try {
+                val wire = popupCampaignWire().put("end", 2_147_483_650L)
+                every { NotiflyTimerUtil.getTimestampMillis() } returns 2_147_483_650_999L
+                assertWireCampaignSchedules(wire = wire)
+
+                every { NotiflyTimerUtil.getTimestampMillis() } returns 2_147_483_651_000L
+                assertWireCampaignSchedules(wire = wire, expected = false)
+            } finally {
+                unmockkObject(NotiflyTimerUtil)
+            }
+        }
+
+    @Test
+    fun `delayed display clears a saved campaign hide across the signed 32 bit epoch boundary`() =
+        runTest {
+            mockkObject(NotiflyTimerUtil)
+            try {
+                every { NotiflyTimerUtil.getTimestampMillis() } returns 2_147_483_646_000L
+                val wire = popupCampaignWire()
+                val hiddenUntil = mapOf(wire.getString("id") to Int.MAX_VALUE)
+                assertWireCampaignSchedules(wire = wire, campaignHiddenUntil = hiddenUntil, expected = false)
+                assertWireCampaignSchedules(wire = wire.put("delay", 2), campaignHiddenUntil = hiddenUntil)
+            } finally {
+                unmockkObject(NotiflyTimerUtil)
+            }
+        }
+
+    @Test
+    fun `delayed display clears a saved template hide across the signed 32 bit epoch boundary`() =
+        runTest {
+            mockkObject(NotiflyTimerUtil)
+            try {
+                every { NotiflyTimerUtil.getTimestampMillis() } returns 2_147_483_646_000L
+                val wire = popupCampaignWire()
+                val properties = mapOf("hide_in_app_message_until_test-template" to Int.MAX_VALUE)
+                assertWireCampaignSchedules(wire = wire, userProperties = properties, expected = false)
+                assertWireCampaignSchedules(wire = wire.put("delay", 2), userProperties = properties)
+            } finally {
+                unmockkObject(NotiflyTimerUtil)
+            }
+        }
+
     private suspend fun assertWireCampaignSchedules(
-        segmentInfo: String,
+        segmentInfo: String = """{"groups": []}""",
         triggeringConditions: String? = null,
         triggeringEventFilters: String? = null,
         userProperties: Map<String, Any?> = emptyMap(),
@@ -387,8 +449,10 @@ class InAppMessageManagerTest {
         externalUserId: String? = null,
         eventCounts: List<EventIntermediateCounts> = emptyList(),
         expected: Boolean = true,
+        wire: JSONObject = popupCampaignWire(),
+        campaignHiddenUntil: Map<String, Int> = emptyMap(),
     ) {
-        val wire = popupCampaignWire().put("segment_info", JSONObject(segmentInfo))
+        wire.put("segment_info", JSONObject(segmentInfo))
         if (triggeringConditions != null) wire.put("triggering_conditions", JSONArray(triggeringConditions))
         if (triggeringEventFilters != null) wire.put("triggering_event_filters", JSONArray(triggeringEventFilters))
         val campaign = Campaign.fromJSONObject(wire)
@@ -396,7 +460,11 @@ class InAppMessageManagerTest {
             NotiflySyncStateUtil.FetchStateOutput(
                 campaigns = mutableListOf(campaign),
                 eventCounts = eventCounts.toMutableList(),
-                userData = UserData.getSkeleton(context).copy(userProperties = userProperties.toMutableMap()),
+                userData =
+                    UserData.getSkeleton(context).copy(
+                        userProperties = userProperties.toMutableMap(),
+                        campaignHiddenUntil = campaignHiddenUntil.toMutableMap(),
+                    ),
             )
         mockkObject(NotiflySyncStateUtil)
         mockkObject(InAppMessageScheduler)
