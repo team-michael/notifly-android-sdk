@@ -5,8 +5,6 @@ import org.json.JSONException
 import org.json.JSONObject
 import tech.notifly.sdk.NotiflySdkInfo
 import tech.notifly.sdk.NotiflySdkWrapperInfo
-import tech.notifly.storage.NotiflyStorage
-import tech.notifly.storage.NotiflyStorageItem
 import tech.notifly.utils.Logger
 import tech.notifly.utils.NotiflyDeviceUtil
 
@@ -80,45 +78,6 @@ data class UserData(
     val userProperties: MutableMap<String, Any?>,
     val campaignHiddenUntil: MutableMap<String, Int>,
 ) {
-    fun get(
-        context: Context,
-        unit: SegmentConditionUnitType,
-        field: String?,
-    ): Any? {
-        if (field == null) return null
-        return when (unit) {
-            SegmentConditionUnitType.USER -> userProperties[field]
-
-            SegmentConditionUnitType.DEVICE -> {
-                when (field) {
-                    "platform" -> platform
-                    "os_version" -> osVersion
-                    "app_version" -> appVersion
-                    "sdk_version" -> sdkVersion
-                    "sdk_type" -> sdkType
-                    "updated_at" -> updatedAt
-                    else -> null
-                }
-            }
-
-            SegmentConditionUnitType.USER_METADATA -> {
-                when (field) {
-                    "external_user_id" ->
-                        NotiflyStorage.get(
-                            context,
-                            NotiflyStorageItem.EXTERNAL_USER_ID,
-                        )
-
-                    "random_bucket_number" -> randomBucketNumber
-
-                    else -> null
-                }
-            }
-
-            else -> null
-        }
-    }
-
     fun merge(other: UserData): UserData {
         val result =
             UserData(

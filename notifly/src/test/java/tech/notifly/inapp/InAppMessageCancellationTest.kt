@@ -8,6 +8,7 @@ import io.mockk.mockkObject
 import io.mockk.runs
 import io.mockk.unmockkAll
 import io.mockk.verify
+import org.json.JSONArray
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -19,15 +20,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
 import tech.notifly.inapp.models.Campaign
-import tech.notifly.inapp.models.Message
-import tech.notifly.inapp.models.Operator
-import tech.notifly.inapp.models.TriggeringConditionOperator
-import tech.notifly.inapp.models.TriggeringConditionType
-import tech.notifly.inapp.models.TriggeringConditionUnit
-import tech.notifly.inapp.models.TriggeringConditions
-import tech.notifly.inapp.models.TriggeringEventFilterUnit
-import tech.notifly.inapp.models.TriggeringEventFilters
-import tech.notifly.inapp.models.ValueType
+import tech.notifly.kmp.segment.model.EventSnapshot
 import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
@@ -55,38 +48,23 @@ class InAppMessageCancellationTest {
     private fun createDummyCampaign(
         id: String = "test_campaign_id",
         delay: Int? = 5,
-        cancellationConditions: TriggeringConditions? = null,
-        cancellationEventFilters: TriggeringEventFilters? = null,
-    ): Campaign {
-        val message = Message("https://example.com/message", """{"key": "value"}""", "test_template")
-
-        val triggeringConditionUnit = mockk<TriggeringConditionUnit>()
-        every { triggeringConditionUnit.type } returns TriggeringConditionType.EVENT_NAME
-        every { triggeringConditionUnit.operator } returns TriggeringConditionOperator.EQUALS
-        every { triggeringConditionUnit.operand } returns "test_event"
-        every { triggeringConditionUnit.match(any()) } returns true
-
-        val triggeringConditions = mockk<TriggeringConditions>()
-        every { triggeringConditions.conditions } returns listOf(listOf(triggeringConditionUnit))
-        every { triggeringConditions.match(any()) } returns true
-
-        return Campaign(
-            id = id,
-            channel = "in-app-message",
-            updatedAt = "2023-09-04T11:35:23Z",
-            testing = false,
-            whitelist = null,
-            start = 1693826123000,
-            end = null,
-            message = message,
-            segmentInfo = null,
-            triggeringConditions = triggeringConditions,
-            triggeringEventFilters = null,
-            delay = delay,
-            cancellationConditions = cancellationConditions,
-            cancellationEventFilters = cancellationEventFilters,
-        )
-    }
+        cancellationEventName: String? = null,
+        cancellationEventFilters: String? = null,
+    ): Campaign =
+        Campaign
+            .fromJSONObject(
+                popupCampaignWire()
+                    .put("id", id)
+                    .apply {
+                        if (cancellationEventName != null) {
+                            put(
+                                "cancellation_conditions",
+                                JSONArray("""[[{"type":"event_name","operator":"=","operand":"$cancellationEventName"}]]"""),
+                            )
+                        }
+                        if (cancellationEventFilters != null) put("cancellation_event_filters", JSONArray(cancellationEventFilters))
+                    },
+            ).copy(delay = delay)
 
     // ──────────────────────────────────────────────────────────
     // Helper: set InAppMessageManager.campaigns via reflection
@@ -109,11 +87,10 @@ class InAppMessageCancellationTest {
         val method =
             InAppMessageManager::class.java.getDeclaredMethod(
                 "checkCancellationConditions",
-                String::class.java,
-                Map::class.java,
+                EventSnapshot::class.java,
             )
         method.isAccessible = true
-        method.invoke(InAppMessageManager, eventName, eventParams)
+        method.invoke(InAppMessageManager, EventSnapshot(eventName, eventParams))
     }
 
     // ══════════════════════════════════════════════════════════
@@ -301,18 +278,32 @@ class InAppMessageCancellationTest {
     // ══════════════════════════════════════════════════════════
 
     @Test
+    fun `partial cancellation regex deschedules an already scheduled campaign`() {
+        val wire =
+            popupCampaignWire().put("delay", 5).put(
+                "cancellation_conditions",
+                JSONArray("""[[{"type":"event_name","operator":"matches_regex","operand":"chase"}]]"""),
+            )
+        val campaign = Campaign.fromJSONObject(wire)
+        setCampaigns(mutableListOf(campaign))
+        InAppMessageScheduler.schedule(context, campaign)
+        assertEquals(listOf(campaign.id), InAppMessageScheduler.getScheduledCampaignIds())
+
+        callCheckCancellationConditions("purchase_complete", emptyMap())
+
+        assertTrue(InAppMessageScheduler.getScheduledCampaignIds().isEmpty())
+    }
+
+    @Test
     fun `checkCancellationConditions - matching cancellation event deschedules the campaign`() {
         // Given
         mockkObject(InAppMessageScheduler)
-
-        val cancellationConditions = mockk<TriggeringConditions>()
-        every { cancellationConditions.match("cancel_event") } returns true
 
         val campaign =
             createDummyCampaign(
                 id = "cancel_me",
                 delay = 5,
-                cancellationConditions = cancellationConditions,
+                cancellationEventName = "cancel_event",
             )
         setCampaigns(mutableListOf(campaign))
 
@@ -331,14 +322,11 @@ class InAppMessageCancellationTest {
         // Given
         mockkObject(InAppMessageScheduler)
 
-        val cancellationConditions = mockk<TriggeringConditions>()
-        every { cancellationConditions.match("some_other_event") } returns false
-
         val campaign =
             createDummyCampaign(
                 id = "keep_me",
                 delay = 5,
-                cancellationConditions = cancellationConditions,
+                cancellationEventName = "cancel_event",
             )
         setCampaigns(mutableListOf(campaign))
 
@@ -362,7 +350,6 @@ class InAppMessageCancellationTest {
             createDummyCampaign(
                 id = "no_cancellation",
                 delay = 5,
-                cancellationConditions = null,
             )
         setCampaigns(mutableListOf(campaign))
 
@@ -381,30 +368,19 @@ class InAppMessageCancellationTest {
         // Given
         mockkObject(InAppMessageScheduler)
 
-        val cancellationConditions = mockk<TriggeringConditions>()
-        every { cancellationConditions.match("cancel_event") } returns true
-
-        val cancellationEventFilters = mockk<TriggeringEventFilters>()
-        // The matchTriggeringEventFilters checks filters.filters.any { group.all { unit matches } }
-        // We mock the TriggeringEventFilters to have a filter that matches
-        every { cancellationEventFilters.filters } returns listOf(emptyList())
-
         val campaign =
             createDummyCampaign(
                 id = "filtered_cancel",
                 delay = 5,
-                cancellationConditions = cancellationConditions,
-                cancellationEventFilters = cancellationEventFilters,
+                cancellationEventName = "cancel_event",
+                cancellationEventFilters = """[[{"key":"status","operator":"=","value":"cancelled","value_type":"TEXT"}]]""",
             )
         setCampaigns(mutableListOf(campaign))
 
         every { InAppMessageScheduler.getScheduledCampaignIds() } returns listOf("filtered_cancel")
         every { InAppMessageScheduler.deschedule(any()) } just runs
 
-        // When: event params match the filter (empty filter group = all match vacuously true)
-        callCheckCancellationConditions("cancel_event", mapOf("key" to "value"))
-
-        // Then: an empty filter group means all() returns true, so the campaign should be descheduled
+        callCheckCancellationConditions("cancel_event", mapOf("status" to "cancelled"))
         verify(exactly = 1) { InAppMessageScheduler.deschedule("filtered_cancel") }
     }
 
@@ -413,28 +389,12 @@ class InAppMessageCancellationTest {
         // Given
         mockkObject(InAppMessageScheduler)
 
-        val cancellationConditions = mockk<TriggeringConditions>()
-        every { cancellationConditions.match("cancel_event") } returns true
-
-        // Build a real TriggeringEventFilters with a filter that won't match
-        val filterUnit =
-            TriggeringEventFilterUnit(
-                key = "status",
-                operator = Operator.EQUALS,
-                value = "cancelled",
-                valueType = ValueType.TEXT,
-            )
-        val cancellationEventFilters =
-            TriggeringEventFilters(
-                filters = listOf(listOf(filterUnit)),
-            )
-
         val campaign =
             createDummyCampaign(
                 id = "filtered_no_cancel",
                 delay = 5,
-                cancellationConditions = cancellationConditions,
-                cancellationEventFilters = cancellationEventFilters,
+                cancellationEventName = "cancel_event",
+                cancellationEventFilters = """[[{"key":"status","operator":"=","value":"cancelled","value_type":"TEXT"}]]""",
             )
         setCampaigns(mutableListOf(campaign))
 
@@ -455,12 +415,11 @@ class InAppMessageCancellationTest {
 
         every { InAppMessageScheduler.getScheduledCampaignIds() } returns emptyList()
 
-        val cancellationConditions = mockk<TriggeringConditions>()
         val campaign =
             createDummyCampaign(
                 id = "orphan_campaign",
                 delay = 5,
-                cancellationConditions = cancellationConditions,
+                cancellationEventName = "cancel_event",
             )
         setCampaigns(mutableListOf(campaign))
 
@@ -469,8 +428,6 @@ class InAppMessageCancellationTest {
 
         // Then: deschedule should never be called (early return)
         verify(exactly = 0) { InAppMessageScheduler.deschedule(any()) }
-        // Also, cancellationConditions.match should never be called
-        verify(exactly = 0) { cancellationConditions.match(any()) }
     }
 
     @Test
@@ -495,29 +452,22 @@ class InAppMessageCancellationTest {
         // Given
         mockkObject(InAppMessageScheduler)
 
-        val matchingCancellation = mockk<TriggeringConditions>()
-        every { matchingCancellation.match("cancel_event") } returns true
-
-        val nonMatchingCancellation = mockk<TriggeringConditions>()
-        every { nonMatchingCancellation.match("cancel_event") } returns false
-
         val campaignA =
             createDummyCampaign(
                 id = "campaign_a",
                 delay = 5,
-                cancellationConditions = matchingCancellation,
+                cancellationEventName = "cancel_event",
             )
         val campaignB =
             createDummyCampaign(
                 id = "campaign_b",
                 delay = 10,
-                cancellationConditions = nonMatchingCancellation,
+                cancellationEventName = "other_event",
             )
         val campaignC =
             createDummyCampaign(
                 id = "campaign_c",
                 delay = 3,
-                cancellationConditions = null,
             )
         setCampaigns(mutableListOf(campaignA, campaignB, campaignC))
 
@@ -547,7 +497,6 @@ class InAppMessageCancellationTest {
             createDummyCampaign(
                 id = "existing_campaign",
                 delay = 5,
-                cancellationConditions = null,
             )
         setCampaigns(mutableListOf(campaign))
 

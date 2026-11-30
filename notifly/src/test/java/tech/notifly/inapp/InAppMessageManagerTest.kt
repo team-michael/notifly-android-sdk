@@ -35,21 +35,7 @@ import tech.notifly.application.IApplicationService
 import tech.notifly.http.HttpResponse
 import tech.notifly.http.IHttpClient
 import tech.notifly.inapp.models.Campaign
-import tech.notifly.inapp.models.Condition
-import tech.notifly.inapp.models.ConditionGroup
-import tech.notifly.inapp.models.ConditionOperator
-import tech.notifly.inapp.models.EventBasedConditionType
 import tech.notifly.inapp.models.EventIntermediateCounts
-import tech.notifly.inapp.models.GroupOperator
-import tech.notifly.inapp.models.Message
-import tech.notifly.inapp.models.Operator
-import tech.notifly.inapp.models.SegmentConditionUnitType
-import tech.notifly.inapp.models.SegmentInfo
-import tech.notifly.inapp.models.TriggeringConditionOperator
-import tech.notifly.inapp.models.TriggeringConditionType
-import tech.notifly.inapp.models.TriggeringConditionUnit
-import tech.notifly.inapp.models.TriggeringConditions
-import tech.notifly.inapp.models.TriggeringEventFilters
 import tech.notifly.inapp.models.UserData
 import tech.notifly.sdk.NotiflySdkState
 import tech.notifly.sdk.NotiflySdkStateManager
@@ -145,86 +131,44 @@ class InAppMessageManagerTest {
                 headers = any(),
             )
         } returns getUserStateResponse
-
-        mockkObject(Campaign.Companion)
-        every { Campaign.fromJSONObject(any()) } returns campaign
     }
 
     private fun createDummyCampaign(
         id: String = "test_campaign_id",
-        channel: String = "in-app-message",
-        updatedAt: String = "2023-09-04T11:35:23Z",
-        testing: Boolean = false,
-        whitelist: List<String>? = null,
-        start: Long = 1693826123000,
-        end: Long? = null,
-        messageUrl: String = "https://example.com/message",
-        modalProperties: String = """{"key": "value"}""",
-        templateName: String = "test_template",
-        triggeringConditionType: TriggeringConditionType = TriggeringConditionType.EVENT_NAME,
-        triggeringConditionOperator: TriggeringConditionOperator = TriggeringConditionOperator.EQUALS,
-        triggeringConditionOperand: String = "test_event",
-        segmentInfo: SegmentInfo? = null,
-        triggeringEventFilters: TriggeringEventFilters? = null,
+        start: Long = 0,
+        segmentInfo: JSONObject = JSONObject().put("groups", JSONArray()),
         delay: Int = 0,
-    ): Campaign {
-        val message = Message(messageUrl, modalProperties, templateName)
-
-        val triggeringConditionUnit = mockk<TriggeringConditionUnit>()
-        every { triggeringConditionUnit.type } returns triggeringConditionType
-        every { triggeringConditionUnit.operator } returns triggeringConditionOperator
-        every { triggeringConditionUnit.operand } returns triggeringConditionOperand
-        every { triggeringConditionUnit.match(any()) } returns true
-
-        val triggeringConditions = mockk<TriggeringConditions>()
-        every { triggeringConditions.conditions } returns listOf(listOf(triggeringConditionUnit))
-        every { triggeringConditions.match(any()) } returns true
-
-        return Campaign(
-            id = id,
-            channel = channel,
-            updatedAt = updatedAt,
-            testing = testing,
-            whitelist = whitelist,
-            start = start,
-            end = end,
-            message = message,
-            segmentInfo = segmentInfo,
-            triggeringConditions = triggeringConditions,
-            triggeringEventFilters = triggeringEventFilters,
-            delay = delay,
+    ): Campaign =
+        Campaign.fromJSONObject(
+            popupCampaignWire()
+                .put("id", id)
+                .put("starts", JSONArray().put(start))
+                .put("segment_info", segmentInfo)
+                .put("delay", delay)
+                .put("triggering_conditions", JSONArray("""[[{"type":"event_name","operator":"=","operand":"test_event"}]]""")),
         )
-    }
 
     private fun createEventCountSegmentInfo(
         expectedCount: Int,
         eventName: String = "test_event",
-        eventConditionType: EventBasedConditionType = EventBasedConditionType.COUNT_X,
-        secondaryValue: Int? = null,
-    ): SegmentInfo =
-        SegmentInfo(
-            conditionGroup =
-                listOf(
-                    ConditionGroup(
-                        conditions =
-                            listOf(
-                                Condition(
-                                    unit = SegmentConditionUnitType.EVENT,
-                                    operator = Operator.EQUALS,
-                                    value = expectedCount,
-                                    attribute = null,
-                                    event = eventName,
-                                    eventConditionType = eventConditionType,
-                                    secondaryValue = secondaryValue,
-                                    valueType = null,
-                                    comparisonParameter = null,
-                                    useEventParamsAsConditionValue = null,
-                                ),
-                            ),
-                        conditionOperator = ConditionOperator.NULL,
+        days: Int? = null,
+    ): JSONObject =
+        JSONObject().put(
+            "groups",
+            JSONArray().put(
+                JSONObject().put(
+                    "conditions",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("unit", "event")
+                            .put("operator", "=")
+                            .put("value", expectedCount)
+                            .put("event", eventName)
+                            .put("event_condition_type", if (days == null) "count X" else "count X in Y days")
+                            .put("secondary_value", days),
                     ),
                 ),
-            groupOperator = GroupOperator.NULL,
+            ),
         )
 
     private suspend fun operationCompletesWhileEventIsProcessing(operation: suspend () -> Unit): Boolean {
@@ -302,369 +246,173 @@ class InAppMessageManagerTest {
         HttpResponse(
             statusCode = 200,
             payload =
-                """
-                {
-                    "campaignData": [
-                        {
-                            "id": "${campaign.id}",
-                            "channel": "${campaign.channel}",
-                            "updated_at": "${campaign.updatedAt}",
-                            "testing": ${campaign.testing},
-                            "segment_type": "condition",
-                            "starts": [${campaign.start}],
-                            "end": ${campaign.end},
-                            "message": {
-                                "html_url": "${campaign.message.url}",
-                                "modal_properties": ${campaign.message.modalProperties},
-                                "template_name": "${campaign.message.templateName}"
-                            },
-                            "segment_info": ${campaign.segmentInfo},
-                            "triggering_conditions": [
-                                [
-                                    {
-                                        "type": "event_name",
-                                        "operator": "=",
-                                        "operand": "test_event"
-                                    }
-                                ]
-                            ],
-                            "triggering_event_filters": ${campaign.triggeringEventFilters},
-                            "delay": ${campaign.delay}
-                        }
-                    ],
-                    "eventIntermediateCountsData": [
-                        {
-                            "date": "2023-09-04",
-                            "eventName": "test_event",
-                            "count": 1,
-                            "properties": {}
-                        }
-                    ],
-                    "userData": {
-                        "userId": "test_user_id",
-                        "userProperties": {}
-                    }
-                }
-                """.trimIndent(),
+                JSONObject()
+                    .put("campaignData", JSONArray().put(popupCampaignWire().put("id", campaign.id)))
+                    .put("eventIntermediateCountsData", JSONArray())
+                    .put("userData", JSONObject())
+                    .toString(),
             throwable = null,
         )
 
-    /**
-     * Helper: sets the private `userData` field on InAppMessageManager via reflection.
-     */
-    private fun setUserData(userData: UserData) {
-        val field = InAppMessageManager::class.java.getDeclaredField("userData")
-        field.isAccessible = true
-        field.set(InAppMessageManager, userData)
-    }
+    @Test
+    fun `is null matches an absent user property without a value type`() =
+        runTest {
+            assertWireCampaignSchedules(
+                segmentInfo = """{"groups":[{"conditions":[{"unit":"user","attribute":"membership","operator":"IS_NULL"}]}]}""",
+            )
+        }
 
-    /**
-     * Helper: calls the private `matchUserPropertyBasedCondition` via reflection.
-     */
-    private fun callMatchUserPropertyBasedCondition(
-        context: Context,
-        condition: Condition,
+    @Test
+    fun `is null rejects a present user property`() =
+        runTest {
+            assertWireCampaignSchedules(
+                segmentInfo = """{"groups":[{"conditions":[{"unit":"user","attribute":"membership","operator":"IS_NULL"}]}]}""",
+                userProperties = mapOf("membership" to "gold"),
+                expected = false,
+            )
+        }
+
+    @Test
+    fun `is null rejects a condition without an attribute`() =
+        runTest {
+            assertWireCampaignSchedules(
+                segmentInfo = """{"groups":[{"conditions":[{"unit":"user","operator":"IS_NULL"}]}]}""",
+                expected = false,
+            )
+        }
+
+    @Test
+    fun `is not null matches any present scalar user property without a value type`() =
+        runTest {
+            assertWireCampaignSchedules(
+                segmentInfo =
+                    """
+                    {"groups":[{"conditions":[
+                      {"unit":"user","attribute":"membership","operator":"IS_NOT_NULL"},
+                      {"unit":"user","attribute":"purchase_count","operator":"IS_NOT_NULL"},
+                      {"unit":"user","attribute":"subscribed","operator":"IS_NOT_NULL"}
+                    ]}]}
+                    """.trimIndent(),
+                userProperties = mapOf("membership" to "gold", "purchase_count" to 0, "subscribed" to false),
+            )
+        }
+
+    @Test
+    fun `valid segment group still matches after malformed group`() =
+        runTest {
+            assertWireCampaignSchedules(
+                segmentInfo =
+                    """
+                    {"groups": [false, {"conditions": [{"unit": "user", "attribute": "tier", "operator": "=", "valueType": "TEXT", "value": "gold"}]}]}
+                    """.trimIndent(),
+                userProperties = mapOf("tier" to "gold"),
+            )
+        }
+
+    @Test
+    fun `segment and trigger accept json arrays in user properties and event parameters`() =
+        runTest {
+            assertWireCampaignSchedules(
+                segmentInfo =
+                    """
+                    {"groups":[{"conditions":[{
+                      "unit":"user","attribute":"tiers","operator":"CONTAINS_ANY_OF","valueType":"TEXT",
+                      "comparison_parameter":"allowed","useEventParamsAsConditionValue":true
+                    }]}]}
+                    """.trimIndent(),
+                triggeringEventFilters = """[[{"key":"tags","operator":"@>","value_type":"TEXT","value":"paid"}]]""",
+                userProperties = mapOf("tiers" to JSONArray().put(JSONObject.NULL).put("gold")),
+                eventParams = mapOf("allowed" to "old", "tags" to JSONArray().put(JSONObject.NULL).put("paid")),
+            )
+        }
+
+    @Test
+    fun `trigger applies partial regex and matches explicit json null filter`() =
+        runTest {
+            assertWireCampaignSchedules(
+                segmentInfo = """{"groups": []}""",
+                triggeringConditions = """[[{"type":"event_name","operator":"matches_regex","operand":"chas"}]]""",
+                triggeringEventFilters = """[[{"key":"coupon","operator":"IS_NULL"}]]""",
+                eventParams = mapOf("coupon" to JSONObject.NULL),
+            )
+        }
+
+    @Test
+    fun `device version and active user metadata are evaluated together`() =
+        runTest {
+            every { NotiflyStorage.get(context, NotiflyStorageItem.EXTERNAL_USER_ID) } returns "member-1"
+            assertWireCampaignSchedules(
+                segmentInfo =
+                    """
+                    {"groups":[{"conditions":[
+                      {"unit":"device","attribute":"app_version","operator":">","valueType":"TEXT","value":"1.0.0-beta"},
+                      {"unit":"user_metadata","attribute":"external_user_id","operator":"=","valueType":"TEXT","value":"member-1"}
+                    ]}]}
+                    """.trimIndent(),
+                externalUserId = "member-1",
+            )
+        }
+
+    @Test
+    fun `rolling count includes the current event once on the Seoul calendar date`() =
+        runTest {
+            mockkObject(NotiflyTimerUtil)
+            try {
+                every { NotiflyTimerUtil.getTimestampMillis() } returns 1_767_193_200_000L // 2026-01-01 00:00 KST
+                assertWireCampaignSchedules(
+                    segmentInfo =
+                        """
+                        {"groups":[{"conditions":[
+                          {"unit":"event","event":"purchase","event_condition_type":"count X in Y days","secondary_value":0,"operator":"=","value":3},
+                          {"unit":"event","event":"refund","event_condition_type":"count X","operator":"=","value":0}
+                        ]}]}
+                        """.trimIndent(),
+                    eventCounts =
+                        listOf(
+                            EventIntermediateCounts("2025-12-31", "purchase", 9, emptyMap()),
+                            EventIntermediateCounts("2026-01-01", "purchase", 2, emptyMap()),
+                        ),
+                )
+            } finally {
+                unmockkObject(NotiflyTimerUtil)
+            }
+        }
+
+    private suspend fun assertWireCampaignSchedules(
+        segmentInfo: String,
+        triggeringConditions: String? = null,
+        triggeringEventFilters: String? = null,
+        userProperties: Map<String, Any?> = emptyMap(),
         eventParams: Map<String, Any?> = emptyMap(),
-    ): Boolean {
-        val method =
-            InAppMessageManager::class.java.getDeclaredMethod(
-                "matchUserPropertyBasedCondition",
-                Context::class.java,
-                Condition::class.java,
-                Map::class.java,
+        externalUserId: String? = null,
+        eventCounts: List<EventIntermediateCounts> = emptyList(),
+        expected: Boolean = true,
+    ) {
+        val wire = popupCampaignWire().put("segment_info", JSONObject(segmentInfo))
+        if (triggeringConditions != null) wire.put("triggering_conditions", JSONArray(triggeringConditions))
+        if (triggeringEventFilters != null) wire.put("triggering_event_filters", JSONArray(triggeringEventFilters))
+        val campaign = Campaign.fromJSONObject(wire)
+        val state =
+            NotiflySyncStateUtil.FetchStateOutput(
+                campaigns = mutableListOf(campaign),
+                eventCounts = eventCounts.toMutableList(),
+                userData = UserData.getSkeleton(context).copy(userProperties = userProperties.toMutableMap()),
             )
-        method.isAccessible = true
-        return method.invoke(InAppMessageManager, context, condition, eventParams) as Boolean
-    }
+        mockkObject(NotiflySyncStateUtil)
+        mockkObject(InAppMessageScheduler)
+        try {
+            coEvery { NotiflySyncStateUtil.fetchState(context) } returns state
+            every { InAppMessageScheduler.getScheduledCampaignIds() } returns emptyList()
+            every { InAppMessageScheduler.schedule(context, campaign, "purchase", eventParams) } just runs
+            InAppMessageManager.initialize(context)
 
-    // ── IS_NULL / IS_NOT_NULL bug reproduction tests ──
+            InAppMessageManager.maybeScheduleInAppMessagesAndIngestEvent(context, "purchase", externalUserId, eventParams, false)
 
-    @Test
-    fun `IS_NULL operator should return true when user property is absent and valueType is null`() {
-        // Given: user has no "membership" property, condition uses IS_NULL without valueType
-        val userData =
-            UserData(
-                platform = "android",
-                osVersion = "13",
-                appVersion = "1.0.0",
-                sdkVersion = "1.12.0",
-                sdkType = "native",
-                randomBucketNumber = null,
-                deviceExternalUserId = null,
-                updatedAt = null,
-                userProperties = mutableMapOf(),
-                campaignHiddenUntil = mutableMapOf(),
-            )
-        setUserData(userData)
-
-        // IS_NULL conditions don't have valueType from server
-        val condition =
-            Condition(
-                unit = SegmentConditionUnitType.USER,
-                operator = Operator.IS_NULL,
-                value = null,
-                attribute = "membership",
-                event = null,
-                eventConditionType = null,
-                secondaryValue = null,
-                valueType = null,
-                comparisonParameter = null,
-                useEventParamsAsConditionValue = null,
-            )
-
-        // When
-        val result = callMatchUserPropertyBasedCondition(context, condition)
-
-        // Then: should be true because "membership" is absent (null)
-        assertTrue(
-            "IS_NULL should return true when the user property is absent",
-            result,
-        )
-    }
-
-    @Test
-    fun `IS_NOT_NULL operator should return true when user property exists and valueType is null`() {
-        // Given: user has "membership" property set
-        val userData =
-            UserData(
-                platform = "android",
-                osVersion = "13",
-                appVersion = "1.0.0",
-                sdkVersion = "1.12.0",
-                sdkType = "native",
-                randomBucketNumber = null,
-                deviceExternalUserId = null,
-                updatedAt = null,
-                userProperties = mutableMapOf("membership" to "gold"),
-                campaignHiddenUntil = mutableMapOf(),
-            )
-        setUserData(userData)
-
-        // IS_NOT_NULL conditions don't have valueType from server
-        val condition =
-            Condition(
-                unit = SegmentConditionUnitType.USER,
-                operator = Operator.IS_NOT_NULL,
-                value = null,
-                attribute = "membership",
-                event = null,
-                eventConditionType = null,
-                secondaryValue = null,
-                valueType = null,
-                comparisonParameter = null,
-                useEventParamsAsConditionValue = null,
-            )
-
-        // When
-        val result = callMatchUserPropertyBasedCondition(context, condition)
-
-        // Then: should be true because "membership" exists with value "gold"
-        assertTrue(
-            "IS_NOT_NULL should return true when the user property exists",
-            result,
-        )
-    }
-
-    @Test
-    fun `IS_NULL operator should return false when user property exists and valueType is null`() {
-        // Given: user has "membership" property
-        val userData =
-            UserData(
-                platform = "android",
-                osVersion = "13",
-                appVersion = "1.0.0",
-                sdkVersion = "1.12.0",
-                sdkType = "native",
-                randomBucketNumber = null,
-                deviceExternalUserId = null,
-                updatedAt = null,
-                userProperties = mutableMapOf("membership" to "gold"),
-                campaignHiddenUntil = mutableMapOf(),
-            )
-        setUserData(userData)
-
-        val condition =
-            Condition(
-                unit = SegmentConditionUnitType.USER,
-                operator = Operator.IS_NULL,
-                value = null,
-                attribute = "membership",
-                event = null,
-                eventConditionType = null,
-                secondaryValue = null,
-                valueType = null,
-                comparisonParameter = null,
-                useEventParamsAsConditionValue = null,
-            )
-
-        // When
-        val result = callMatchUserPropertyBasedCondition(context, condition)
-
-        // Then: should be false because "membership" exists
-        assertFalse(
-            "IS_NULL should return false when the user property exists",
-            result,
-        )
-    }
-
-    // ── malformed condition (attribute is null) tests ──
-
-    @Test
-    fun `IS_NULL operator should return false when attribute is null`() {
-        val userData =
-            UserData(
-                platform = "android",
-                osVersion = "13",
-                appVersion = "1.0.0",
-                sdkVersion = "1.12.0",
-                sdkType = "native",
-                randomBucketNumber = null,
-                deviceExternalUserId = null,
-                updatedAt = null,
-                userProperties = mutableMapOf(),
-                campaignHiddenUntil = mutableMapOf(),
-            )
-        setUserData(userData)
-
-        val condition =
-            Condition(
-                unit = SegmentConditionUnitType.USER,
-                operator = Operator.IS_NULL,
-                value = null,
-                attribute = null,
-                event = null,
-                eventConditionType = null,
-                secondaryValue = null,
-                valueType = null,
-                comparisonParameter = null,
-                useEventParamsAsConditionValue = null,
-            )
-
-        val result = callMatchUserPropertyBasedCondition(context, condition)
-
-        assertFalse(
-            "IS_NULL should return false when attribute is null (malformed condition)",
-            result,
-        )
-    }
-
-    // ── isValuePresent non-String type tests ──
-
-    @Test
-    fun `IS_NOT_NULL operator should return true when user property is Int`() {
-        val userData =
-            UserData(
-                platform = "android",
-                osVersion = "13",
-                appVersion = "1.0.0",
-                sdkVersion = "1.12.0",
-                sdkType = "native",
-                randomBucketNumber = null,
-                deviceExternalUserId = null,
-                updatedAt = null,
-                userProperties = mutableMapOf("purchase_count" to 5),
-                campaignHiddenUntil = mutableMapOf(),
-            )
-        setUserData(userData)
-
-        val condition =
-            Condition(
-                unit = SegmentConditionUnitType.USER,
-                operator = Operator.IS_NOT_NULL,
-                value = null,
-                attribute = "purchase_count",
-                event = null,
-                eventConditionType = null,
-                secondaryValue = null,
-                valueType = null,
-                comparisonParameter = null,
-                useEventParamsAsConditionValue = null,
-            )
-
-        val result = callMatchUserPropertyBasedCondition(context, condition)
-
-        assertTrue(
-            "IS_NOT_NULL should return true when user property is Int(5)",
-            result,
-        )
-    }
-
-    @Test
-    fun `IS_NOT_NULL operator should return true when user property is Boolean`() {
-        val userData =
-            UserData(
-                platform = "android",
-                osVersion = "13",
-                appVersion = "1.0.0",
-                sdkVersion = "1.12.0",
-                sdkType = "native",
-                randomBucketNumber = null,
-                deviceExternalUserId = null,
-                updatedAt = null,
-                userProperties = mutableMapOf("is_premium" to true),
-                campaignHiddenUntil = mutableMapOf(),
-            )
-        setUserData(userData)
-
-        val condition =
-            Condition(
-                unit = SegmentConditionUnitType.USER,
-                operator = Operator.IS_NOT_NULL,
-                value = null,
-                attribute = "is_premium",
-                event = null,
-                eventConditionType = null,
-                secondaryValue = null,
-                valueType = null,
-                comparisonParameter = null,
-                useEventParamsAsConditionValue = null,
-            )
-
-        val result = callMatchUserPropertyBasedCondition(context, condition)
-
-        assertTrue(
-            "IS_NOT_NULL should return true when user property is Boolean(true)",
-            result,
-        )
-    }
-
-    @Test
-    fun `IS_NULL operator should return true when user property is absent for Int field`() {
-        val userData =
-            UserData(
-                platform = "android",
-                osVersion = "13",
-                appVersion = "1.0.0",
-                sdkVersion = "1.12.0",
-                sdkType = "native",
-                randomBucketNumber = null,
-                deviceExternalUserId = null,
-                updatedAt = null,
-                userProperties = mutableMapOf(),
-                campaignHiddenUntil = mutableMapOf(),
-            )
-        setUserData(userData)
-
-        val condition =
-            Condition(
-                unit = SegmentConditionUnitType.USER,
-                operator = Operator.IS_NULL,
-                value = null,
-                attribute = "purchase_count",
-                event = null,
-                eventConditionType = null,
-                secondaryValue = null,
-                valueType = null,
-                comparisonParameter = null,
-                useEventParamsAsConditionValue = null,
-            )
-
-        val result = callMatchUserPropertyBasedCondition(context, condition)
-
-        assertTrue(
-            "IS_NULL should return true when user property is absent",
-            result,
-        )
+            verify(exactly = if (expected) 1 else 0) { InAppMessageScheduler.schedule(context, campaign, "purchase", eventParams) }
+        } finally {
+            unmockkObject(InAppMessageScheduler)
+            unmockkObject(NotiflySyncStateUtil)
+        }
     }
 
     @Test
@@ -862,7 +610,6 @@ class InAppMessageManagerTest {
             mockkObject(NotiflyTimerUtil)
             try {
                 every { NotiflyTimerUtil.getTimestampMillis() } answers { now }
-                every { Campaign.fromJSONObject(any()) } returns initialCampaign
                 coEvery { httpClient.get(any(), any()) } returns createRevalidationResponse(initialCampaign, "silver", 2, 100)
                 InAppMessageManager.initialize(context)
                 InAppMessageManager.updateUserProperties(mapOf("membership" to "gold", "local_only" to true, "explicit_null" to null))
@@ -874,7 +621,6 @@ class InAppMessageManagerTest {
                     .put("server_only", true)
                     .put("explicit_null", "must-not-restore")
                     .put("new_null", JSONObject.NULL)
-                every { Campaign.fromJSONObject(any()) } returns updatedCampaign
                 coEvery { httpClient.get(any(), any()) } returns HttpResponse(200, response.toString())
                 now += 600_000L
                 InAppMessageManager.maybeRevalidateCampaigns(context)
@@ -980,7 +726,6 @@ class InAppMessageManagerTest {
             mockkObject(NotiflyTimerUtil)
             try {
                 every { NotiflyTimerUtil.getTimestampMillis() } answers { now }
-                every { Campaign.fromJSONObject(any()) } returns campaign
                 coEvery { httpClient.get(any(), any()) } returns createRevalidationResponse(campaign, "silver", 2, 100)
                 InAppMessageManager.initialize(context)
 
@@ -993,7 +738,6 @@ class InAppMessageManagerTest {
                 InAppMessageManager.maybeRevalidateCampaigns(context)
                 coVerify(exactly = 2) { httpClient.get(any(), any()) }
 
-                every { Campaign.fromJSONObject(any()) } returns updatedCampaign
                 coEvery { httpClient.get(any(), any()) } returns createRevalidationResponse(updatedCampaign, "gold", 5, 200)
                 now++
                 InAppMessageManager.maybeRevalidateCampaigns(context)
@@ -1031,7 +775,6 @@ class InAppMessageManagerTest {
         mockkObject(NotiflyTimerUtil)
         try {
             every { NotiflyTimerUtil.getTimestampMillis() } answers { now }
-            every { Campaign.fromJSONObject(any()) } answers { createDummyCampaign(id = firstArg<JSONObject>().getString("id")) }
             coEvery { httpClient.get(any(), any()) } returns createRevalidationResponse(initialCampaign, "silver", 2, 100)
             InAppMessageManager.initialize(context)
 
@@ -1117,8 +860,7 @@ class InAppMessageManagerTest {
                     segmentInfo =
                         createEventCountSegmentInfo(
                             expectedCount = 1,
-                            eventConditionType = EventBasedConditionType.COUNT_X_IN_Y_DAYS,
-                            secondaryValue = 1,
+                            days = 1,
                         ),
                 )
             val state =

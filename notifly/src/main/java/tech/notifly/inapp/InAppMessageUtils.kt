@@ -8,6 +8,7 @@ import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
+import java.util.TimeZone
 
 object InAppMessageUtils {
     fun getViewDimensions(
@@ -85,10 +86,17 @@ object InAppMessageUtils {
             Pair(screenWidthDp, screenHeightDp)
         }
 
-    fun getKSTCalendarDateString(daysOffset: Int = 0): String {
-        val calendar = Calendar.getInstance()
+    @JvmOverloads
+    fun getKSTCalendarDateString(
+        daysOffset: Int = 0,
+        timestampMillis: Long = System.currentTimeMillis(),
+    ): String {
+        val timeZone = TimeZone.getTimeZone("Asia/Seoul")
+        val calendar = Calendar.getInstance(timeZone, Locale.US)
+        calendar.timeInMillis = timestampMillis
         calendar.add(Calendar.DAY_OF_YEAR, daysOffset)
-        val dateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
+        val dateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        dateFormat.timeZone = timeZone
         return dateFormat.format(calendar.time)
     }
 }
