@@ -270,7 +270,7 @@ object InAppMessageManager {
             checkCancellationConditions(currentEvent)
             if (applicationService.isInForeground) {
                 Logger.v("[Notifly] App is in foreground. Scheduling in app messages.")
-                getCampaignsToSchedule(context, campaigns!!, externalUserId, currentEvent, evaluationAt, kstDate).forEach {
+                getCampaignsToSchedule(context, campaigns!!, currentEvent, evaluationAt, kstDate).forEach {
                     Logger.v("[Notifly] Scheduling campaign: $it")
                     InAppMessageScheduler.schedule(context, it, sanitizedEventName, eventParams)
                 }
@@ -420,12 +420,12 @@ object InAppMessageManager {
     private fun getCampaignsToSchedule(
         context: Context,
         campaigns: List<Campaign>,
-        externalUserId: String?,
         event: EventSnapshot,
         evaluationAt: Long,
         kstDate: String,
     ): List<Campaign> {
         val now = evaluationAt / 1_000
+        val currentExternalUserId = NotiflyStorage.get(context, NotiflyStorageItem.EXTERNAL_USER_ID)
         val evaluationContext by lazy(LazyThreadSafetyMode.NONE) {
             EvaluationContext(
                 evaluationAt = evaluationAt,
@@ -433,8 +433,7 @@ object InAppMessageManager {
                 userMetadata =
                     AttributeSnapshot(
                         mapOf(
-                            // Read the current identity while holding the same lock as the user state.
-                            "external_user_id" to NotiflyStorage.get(context, NotiflyStorageItem.EXTERNAL_USER_ID),
+                            "external_user_id" to currentExternalUserId,
                             "random_bucket_number" to userData.randomBucketNumber,
                         ),
                     ),
@@ -454,7 +453,7 @@ object InAppMessageManager {
         }
         return filterCampaignsWithUniqueDelays(
             campaigns.filter {
-                evaluateCampaignVisibility(it, externalUserId, event, now) && evaluateSegment(it.segment, evaluationContext)
+                evaluateCampaignVisibility(it, currentExternalUserId, event, now) && evaluateSegment(it.segment, evaluationContext)
             },
         )
     }

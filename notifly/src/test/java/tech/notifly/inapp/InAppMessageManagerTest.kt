@@ -377,6 +377,31 @@ class InAppMessageManagerTest {
         }
 
     @Test
+    fun `testing campaign checks the current account after a switch`() =
+        runTest {
+            every { NotiflyStorage.get(context, NotiflyStorageItem.EXTERNAL_USER_ID) } returns "user-b"
+            val segmentInfo =
+                """
+                {"groups":[{"conditions":[{
+                  "unit":"user_metadata","attribute":"external_user_id","operator":"=","valueType":"TEXT","value":"user-b"
+                }]}]}
+                """.trimIndent()
+            val wire = popupCampaignWire().put("testing", true)
+
+            assertWireCampaignSchedules(
+                segmentInfo = segmentInfo,
+                externalUserId = "user-a",
+                expected = false,
+                wire = wire.put("whitelist", JSONArray().put("user-a")),
+            )
+            assertWireCampaignSchedules(
+                segmentInfo = segmentInfo,
+                externalUserId = "user-a",
+                wire = wire.put("whitelist", JSONArray().put("user-b")),
+            )
+        }
+
+    @Test
     fun `rolling count includes the current event once on the Seoul calendar date`() =
         runTest {
             mockkObject(NotiflyTimerUtil)
