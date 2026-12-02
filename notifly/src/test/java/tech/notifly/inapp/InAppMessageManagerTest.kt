@@ -354,6 +354,29 @@ class InAppMessageManagerTest {
         }
 
     @Test
+    fun `external user ID targeting uses the current account after a switch`() =
+        runTest {
+            every { NotiflyStorage.get(context, NotiflyStorageItem.EXTERNAL_USER_ID) } returns "user-b"
+
+            fun segmentFor(userId: String) =
+                """
+                {"groups":[{"conditions":[{
+                  "unit":"user_metadata","attribute":"external_user_id","operator":"=","valueType":"TEXT","value":"$userId"
+                }]}]}
+                """.trimIndent()
+
+            assertWireCampaignSchedules(
+                segmentInfo = segmentFor("user-a"),
+                externalUserId = "user-a",
+                expected = false,
+            )
+            assertWireCampaignSchedules(
+                segmentInfo = segmentFor("user-b"),
+                externalUserId = "user-a",
+            )
+        }
+
+    @Test
     fun `rolling count includes the current event once on the Seoul calendar date`() =
         runTest {
             mockkObject(NotiflyTimerUtil)

@@ -270,7 +270,7 @@ object InAppMessageManager {
             checkCancellationConditions(currentEvent)
             if (applicationService.isInForeground) {
                 Logger.v("[Notifly] App is in foreground. Scheduling in app messages.")
-                getCampaignsToSchedule(campaigns!!, externalUserId, currentEvent, evaluationAt, kstDate).forEach {
+                getCampaignsToSchedule(context, campaigns!!, externalUserId, currentEvent, evaluationAt, kstDate).forEach {
                     Logger.v("[Notifly] Scheduling campaign: $it")
                     InAppMessageScheduler.schedule(context, it, sanitizedEventName, eventParams)
                 }
@@ -418,6 +418,7 @@ object InAppMessageManager {
     }
 
     private fun getCampaignsToSchedule(
+        context: Context,
         campaigns: List<Campaign>,
         externalUserId: String?,
         event: EventSnapshot,
@@ -432,7 +433,8 @@ object InAppMessageManager {
                 userMetadata =
                     AttributeSnapshot(
                         mapOf(
-                            "external_user_id" to externalUserId,
+                            // Read the current identity while holding the same lock as the user state.
+                            "external_user_id" to NotiflyStorage.get(context, NotiflyStorageItem.EXTERNAL_USER_ID),
                             "random_bucket_number" to userData.randomBucketNumber,
                         ),
                     ),
