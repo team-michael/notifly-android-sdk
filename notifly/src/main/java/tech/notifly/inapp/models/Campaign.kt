@@ -1,9 +1,14 @@
 package tech.notifly.inapp.models
 
-import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
-import java.util.regex.PatternSyntaxException
+import tech.notifly.inapp.toSegmentRecord
+import tech.notifly.inapp.toSegmentValue
+import tech.notifly.kmp.segment.compileEventPredicates
+import tech.notifly.kmp.segment.compilePopupSegment
+import tech.notifly.kmp.segment.model.EventPredicateInput
+import tech.notifly.kmp.segment.model.PreparedEventPredicates
+import tech.notifly.kmp.segment.model.PreparedSegment
 
 data class Campaign(
     val id: String,
@@ -14,13 +19,12 @@ data class Campaign(
     val start: Long,
     val end: Long?,
     val message: Message,
-    val segmentInfo: SegmentInfo?,
-    val triggeringConditions: TriggeringConditions,
-    val triggeringEventFilters: TriggeringEventFilters?,
+    val segment: PreparedSegment,
+    val triggeringPredicates: PreparedEventPredicates,
     val delay: Int?,
     val reEligibleCondition: ReEligibleCondition? = null,
-    val cancellationConditions: TriggeringConditions? = null,
-    val cancellationEventFilters: TriggeringEventFilters? = null,
+    val cancellationPredicates: PreparedEventPredicates? = null,
+    internal val segmentEventNames: Set<String> = emptySet(),
 ) : Comparable<Campaign> {
     override fun compareTo(other: Campaign): Int {
         // Compare based on age
@@ -73,8 +77,11 @@ data class Campaign(
             }
             val start = from.getJSONArray("starts").getLong(0)
             val end =
-                from.get("end").let {
-                    if (it == JSONObject.NULL) null else (it as Int).toLong()
+                when (val value = from.get("end")) {
+                    JSONObject.NULL -> null
+                    is Int -> value.toLong()
+                    is Long -> value
+                    else -> throw JSONException("Campaign end must be an integer epoch second or null.")
                 }
 
             val messageObject = from.getJSONObject("message")
@@ -97,29 +104,14 @@ data class Campaign(
                     messageObject.opt("template_rendering_mode") as? String,
                 )
 
-            val segmentInfoObject = from.getJSONObject("segment_info")
-            val segmentInfo =
-                SegmentInfo.fromJSONObject(segmentInfoObject)
-                    ?: throw JSONException("Failed to parse segment info")
-
-            val triggeringConditions =
-                if (from.has("triggering_conditions")) {
-                    val triggeringConditionsJSONArray = from.getJSONArray("triggering_conditions")
-                    TriggeringConditions.fromJSONObject(triggeringConditionsJSONArray)
-                } else {
-                    throw JSONException("Campaign should have triggering conditions")
-                }
-            val triggeringEventFilters =
-                if (from.has("triggering_event_filters")) {
-                    val triggeringEventFiltersJSONArray = from.get("triggering_event_filters")
-                    if (triggeringEventFiltersJSONArray == JSONObject.NULL) {
-                        null
-                    } else {
-                        TriggeringEventFilters.fromJSONObject(triggeringEventFiltersJSONArray as JSONArray)
-                    }
-                } else {
-                    null
-                }
+            val segmentInfo = from.optJSONObject("segment_info")?.toSegmentRecord()
+            val triggeringPredicates =
+                compileEventPredicates(
+                    EventPredicateInput(
+                        nameConditions = from.opt("triggering_conditions").toSegmentValue(),
+                        parameterFilters = from.opt("triggering_event_filters").toSegmentValue(),
+                    ),
+                )
             val delay = if (from.has("delay")) from.getInt("delay") else 0
 
             val reEligibleCondition =
@@ -136,28 +128,15 @@ data class Campaign(
                     null
                 }
 
-            val cancellationConditions =
-                if (from.has("cancellation_conditions")) {
-                    val value = from.get("cancellation_conditions")
-                    if (value == JSONObject.NULL) {
-                        null
-                    } else {
-                        TriggeringConditions.fromJSONObject(value as JSONArray)
-                    }
-                } else {
-                    null
-                }
-
-            val cancellationEventFilters =
-                if (from.has("cancellation_event_filters")) {
-                    val value = from.get("cancellation_event_filters")
-                    if (value == JSONObject.NULL) {
-                        null
-                    } else {
-                        TriggeringEventFilters.fromJSONObject(value as JSONArray)
-                    }
-                } else {
-                    null
+            val cancellationNames = from.opt("cancellation_conditions").toSegmentValue()
+            val cancellationPredicates =
+                cancellationNames?.let {
+                    compileEventPredicates(
+                        EventPredicateInput(
+                            nameConditions = it,
+                            parameterFilters = from.opt("cancellation_event_filters").toSegmentValue(),
+                        ),
+                    )
                 }
 
             return Campaign(
@@ -169,15 +148,28 @@ data class Campaign(
                 start = start,
                 end = end,
                 message = message,
-                segmentInfo = segmentInfo,
-                triggeringConditions = triggeringConditions,
-                triggeringEventFilters = triggeringEventFilters,
+                segment = compilePopupSegment(segmentInfo),
+                triggeringPredicates = triggeringPredicates,
                 delay = delay,
                 reEligibleCondition = reEligibleCondition,
-                cancellationConditions = cancellationConditions,
-                cancellationEventFilters = cancellationEventFilters,
+                cancellationPredicates = cancellationPredicates,
+                segmentEventNames = findSegmentEventNames(segmentInfo),
             )
         }
+
+        private fun findSegmentEventNames(segmentInfo: Map<String, Any?>?): Set<String> =
+            buildSet {
+                val groups = segmentInfo?.get("groups") as? List<*> ?: return@buildSet
+                for (group in groups) {
+                    val conditions = (group as? Map<*, *>)?.get("conditions") as? List<*> ?: continue
+                    for (condition in conditions) {
+                        val fields = condition as? Map<*, *> ?: continue
+                        if (fields["unit"] != "event") continue
+                        val eventName = fields["event"] as? String ?: continue
+                        add(eventName)
+                    }
+                }
+            }
     }
 }
 
@@ -190,205 +182,6 @@ data class Message
         val templateName: String?,
         val templateRenderingMode: String? = null,
     )
-
-data class SegmentInfo(
-    val conditionGroup: List<ConditionGroup>,
-    val groupOperator: GroupOperator,
-) {
-    companion object {
-        @Throws(JSONException::class)
-        fun fromJSONObject(segmentInfo: JSONObject): SegmentInfo? {
-            try {
-                val groups =
-                    if (segmentInfo.has("groups")) {
-                        val groupsArray = segmentInfo.getJSONArray("groups")
-                        val conditionGroups = mutableListOf<ConditionGroup>()
-                        for (i in 0 until groupsArray.length()) {
-                            val groupObject = groupsArray.getJSONObject(i)
-                            val conditionGroup =
-                                ConditionGroup.fromJSONObject(groupObject) ?: return null
-                            conditionGroups.add(conditionGroup)
-                        }
-                        conditionGroups
-                    } else {
-                        return null
-                    }
-
-                val groupOperator = if (groups.size > 1) GroupOperator.OR else GroupOperator.NULL
-                return SegmentInfo(groups, groupOperator)
-            } catch (e: ClassCastException) {
-                return null
-            }
-        }
-    }
-}
-
-data class ConditionGroup(
-    val conditions: List<Condition>,
-    val conditionOperator: ConditionOperator,
-) {
-    companion object {
-        @Throws(JSONException::class, ClassCastException::class)
-        fun fromJSONObject(groupObject: JSONObject): ConditionGroup? {
-            val conditionsArray = groupObject.getJSONArray("conditions")
-            val conditionOperator =
-                if (conditionsArray.length() > 1) ConditionOperator.AND else ConditionOperator.NULL
-            val conditions = mutableListOf<Condition>()
-            for (i in 0 until conditionsArray.length()) {
-                val conditionObject = conditionsArray.getJSONObject(i)
-                val condition = Condition.fromJSONObject(conditionObject) ?: return null
-                conditions.add(condition)
-            }
-            return ConditionGroup(conditions, conditionOperator)
-        }
-    }
-}
-
-data class Condition(
-    val unit: SegmentConditionUnitType,
-    val operator: Operator,
-    val value: Any?,
-    // Only for user and device
-    val attribute: String?,
-    // Only for event
-    val event: String?,
-    // Only for event
-    val eventConditionType: EventBasedConditionType?,
-    // Only for event
-    val secondaryValue: Int?,
-    // Only for user and device
-    val valueType: ValueType?,
-    // Only for user and device - used only when useEventParamsAsConditionValue is true
-    val comparisonParameter: String?,
-    // Only for user and device
-    val useEventParamsAsConditionValue: Boolean?,
-) {
-    companion object {
-        @Throws(JSONException::class, ClassCastException::class)
-        fun fromJSONObject(conditionObject: JSONObject): Condition? {
-            val unit =
-                when (conditionObject.getString("unit")) {
-                    "event" -> SegmentConditionUnitType.EVENT
-                    "user" -> SegmentConditionUnitType.USER
-                    "user_metadata" -> SegmentConditionUnitType.USER_METADATA
-                    "device" -> SegmentConditionUnitType.DEVICE
-                    else -> return null
-                }
-
-            val operator =
-                getSegmentOperator(unit, conditionObject.getString("operator")) ?: return null
-            val value =
-                if (conditionObject.has("value")) {
-                    conditionObject.get("value").let {
-                        if (it == JSONObject.NULL) null else it
-                    }
-                } else {
-                    null
-                }
-            val valueType =
-                when (conditionObject.optString("valueType")) {
-                    "TEXT" -> ValueType.TEXT
-                    "INT" -> ValueType.INT
-                    "BOOL" -> ValueType.BOOL
-                    else -> null
-                }
-            val event =
-                if (conditionObject.has("event")) {
-                    conditionObject.getString("event")
-                } else {
-                    null
-                }
-            val attribute =
-                if (conditionObject.has("attribute")) {
-                    conditionObject.getString("attribute")
-                } else {
-                    null
-                }
-            val eventConditionType =
-                if (conditionObject.has("event_condition_type")) {
-                    when (conditionObject.getString("event_condition_type")) {
-                        "count X" -> EventBasedConditionType.COUNT_X
-                        "count X in Y days" -> EventBasedConditionType.COUNT_X_IN_Y_DAYS
-                        else -> return null
-                    }
-                } else {
-                    null
-                }
-            val secondaryValue =
-                if (eventConditionType == EventBasedConditionType.COUNT_X_IN_Y_DAYS) {
-                    conditionObject.getInt("secondary_value")
-                } else {
-                    null
-                }
-            val useEventParamsAsConditionValue =
-                if (unit == SegmentConditionUnitType.EVENT) {
-                    null
-                } else {
-                    if (conditionObject.has("useEventParamsAsConditionValue")) {
-                        conditionObject.getBoolean("useEventParamsAsConditionValue")
-                    } else {
-                        null
-                    }
-                }
-            val comparisonParameter =
-                if (useEventParamsAsConditionValue !== null && useEventParamsAsConditionValue) {
-                    if (conditionObject.has("comparison_parameter")) {
-                        conditionObject.getString("comparison_parameter")
-                    } else {
-                        null
-                    }
-                } else {
-                    null
-                }
-
-            return Condition(
-                unit,
-                operator,
-                value,
-                attribute,
-                event,
-                eventConditionType,
-                secondaryValue,
-                valueType,
-                comparisonParameter,
-                useEventParamsAsConditionValue,
-            )
-        }
-
-        private fun getSegmentOperator(
-            unit: SegmentConditionUnitType,
-            segmentOperatorString: String,
-        ): Operator? {
-            when (unit) {
-                SegmentConditionUnitType.EVENT -> {
-                    return when (segmentOperatorString) {
-                        "=" -> Operator.EQUALS
-                        ">" -> Operator.GREATER_THAN
-                        ">=" -> Operator.GREATER_THAN_OR_EQUAL
-                        "<" -> Operator.LESS_THAN
-                        "<=" -> Operator.LESS_THAN_OR_EQUAL
-                        else -> null
-                    }
-                }
-
-                else -> {
-                    return when (segmentOperatorString) {
-                        "IS_NULL" -> Operator.IS_NULL
-                        "IS_NOT_NULL" -> Operator.IS_NOT_NULL
-                        "=" -> Operator.EQUALS
-                        ">" -> Operator.GREATER_THAN
-                        ">=" -> Operator.GREATER_THAN_OR_EQUAL
-                        "<" -> Operator.LESS_THAN
-                        "<=" -> Operator.LESS_THAN_OR_EQUAL
-                        "<>" -> Operator.NOT_EQUALS
-                        "@>" -> Operator.CONTAINS
-                        else -> null
-                    }
-                }
-            }
-        }
-    }
-}
 
 data class ReEligibleCondition(
     val unit: ReEligibleConditionUnitType,
@@ -412,187 +205,10 @@ data class ReEligibleCondition(
     }
 }
 
-data class TriggeringConditions(
-    val conditions: List<TriggeringConditionGroup>,
-) {
-    fun match(eventName: String): Boolean = conditions.any { conditionGroup -> conditionGroup.all { it.match(eventName) } }
-
-    companion object {
-        @Throws(JSONException::class)
-        fun fromJSONObject(from: JSONArray): TriggeringConditions {
-            val conditions = mutableListOf<TriggeringConditionGroup>()
-            for (i in 0 until from.length()) {
-                val conditionGroup = from.getJSONArray(i)
-                val conditionGroupList = mutableListOf<TriggeringConditionUnit>()
-
-                for (j in 0 until conditionGroup.length()) {
-                    val conditionUnit = conditionGroup.getJSONObject(j)
-                    val type =
-                        when (conditionUnit.getString("type")) {
-                            "event_name" -> TriggeringConditionType.EVENT_NAME
-
-                            else -> throw JSONException(
-                                "Failed to parse triggering conditions from given campaign: invalid condition type",
-                            )
-                        }
-                    val operator =
-                        when (conditionUnit.getString("operator")) {
-                            "=" -> TriggeringConditionOperator.EQUALS
-
-                            "!=" -> TriggeringConditionOperator.NOT_EQUALS
-
-                            "starts_with" -> TriggeringConditionOperator.STARTS_WITH
-
-                            "does_not_start_with" -> TriggeringConditionOperator.DOES_NOT_START_WITH
-
-                            "ends_with" -> TriggeringConditionOperator.ENDS_WITH
-
-                            "does_not_end_with" -> TriggeringConditionOperator.DOES_NOT_END_WITH
-
-                            "contains" -> TriggeringConditionOperator.CONTAINS
-
-                            "does_not_contain" -> TriggeringConditionOperator.DOES_NOT_CONTAIN
-
-                            "matches_regex" -> TriggeringConditionOperator.MATCHES_REGEX
-
-                            "does_not_match_regex" -> TriggeringConditionOperator.DOES_NOT_MATCH_REGEX
-
-                            else -> throw JSONException(
-                                "Failed to parse triggering conditions from given campaign: invalid operator",
-                            )
-                        }
-                    val operand = conditionUnit.getString("operand")
-
-                    conditionGroupList.add(TriggeringConditionUnit(type, operator, operand))
-                }
-                conditions.add(conditionGroupList)
-            }
-
-            return TriggeringConditions(conditions)
-        }
-    }
+enum class ReEligibleConditionUnitType {
+    HOUR,
+    DAY,
+    WEEK,
+    MONTH,
+    INFINITE,
 }
-
-data class TriggeringEventFilters(
-    val filters: List<TriggeringEventFilterGroup>,
-) {
-    companion object {
-        @Throws(JSONException::class)
-        fun fromJSONObject(input: JSONArray): TriggeringEventFilters {
-            val filters = mutableListOf<TriggeringEventFilterGroup>()
-            for (i in 0 until input.length()) {
-                val filterGroup = input.getJSONArray(i)
-                val filterGroupList = mutableListOf<TriggeringEventFilterUnit>()
-
-                for (j in 0 until filterGroup.length()) {
-                    val filterUnit = filterGroup.getJSONObject(j)
-                    val key = filterUnit.getString("key")
-                    val operator =
-                        when (filterUnit.getString("operator")) {
-                            "IS_NULL" -> Operator.IS_NULL
-
-                            "IS_NOT_NULL" -> Operator.IS_NOT_NULL
-
-                            "=" -> Operator.EQUALS
-
-                            ">" -> Operator.GREATER_THAN
-
-                            ">=" -> Operator.GREATER_THAN_OR_EQUAL
-
-                            "<" -> Operator.LESS_THAN
-
-                            "<=" -> Operator.LESS_THAN_OR_EQUAL
-
-                            "<>" -> Operator.NOT_EQUALS
-
-                            "@>" -> Operator.CONTAINS
-
-                            else -> throw JSONException(
-                                "Failed to parse triggering event filters from given campaign: invalid operator",
-                            )
-                        }
-                    val value =
-                        if (filterUnit.has("value")) {
-                            filterUnit.get("value").let {
-                                if (it == JSONObject.NULL) null else it
-                            }
-                        } else {
-                            null
-                        }
-                    val valueType =
-                        if (filterUnit.has("value_type")) {
-                            val type = filterUnit.get("value_type")
-                            if (type == JSONObject.NULL || type !is String) {
-                                null
-                            } else {
-                                when (type) {
-                                    "TEXT" -> ValueType.TEXT
-                                    "INT" -> ValueType.INT
-                                    "BOOL" -> ValueType.BOOL
-                                    else -> null
-                                }
-                            }
-                        } else {
-                            null
-                        }
-
-                    filterGroupList.add(TriggeringEventFilterUnit(key, operator, value, valueType))
-                }
-                filters.add(filterGroupList)
-            }
-            return TriggeringEventFilters(filters)
-        }
-    }
-}
-
-data class TriggeringConditionUnit(
-    val type: TriggeringConditionType,
-    val operator: TriggeringConditionOperator,
-    val operand: String,
-) {
-    fun match(eventName: String): Boolean =
-        when (operator) {
-            TriggeringConditionOperator.EQUALS -> eventName == operand
-
-            TriggeringConditionOperator.NOT_EQUALS -> eventName != operand
-
-            TriggeringConditionOperator.STARTS_WITH -> eventName.startsWith(operand)
-
-            TriggeringConditionOperator.DOES_NOT_START_WITH -> !eventName.startsWith(operand)
-
-            TriggeringConditionOperator.ENDS_WITH -> eventName.endsWith(operand)
-
-            TriggeringConditionOperator.DOES_NOT_END_WITH -> !eventName.endsWith(operand)
-
-            TriggeringConditionOperator.CONTAINS -> eventName.contains(operand)
-
-            TriggeringConditionOperator.DOES_NOT_CONTAIN -> !eventName.contains(operand)
-
-            TriggeringConditionOperator.MATCHES_REGEX -> {
-                try {
-                    eventName.matches(operand.toRegex())
-                } catch (e: PatternSyntaxException) {
-                    false
-                }
-            }
-
-            TriggeringConditionOperator.DOES_NOT_MATCH_REGEX -> {
-                try {
-                    !eventName.matches(operand.toRegex())
-                } catch (e: PatternSyntaxException) {
-                    false
-                }
-            }
-        }
-}
-
-typealias TriggeringConditionGroup = List<TriggeringConditionUnit>
-
-data class TriggeringEventFilterUnit(
-    val key: String,
-    val operator: Operator,
-    val value: Any?,
-    val valueType: ValueType?,
-)
-
-typealias TriggeringEventFilterGroup = List<TriggeringEventFilterUnit>

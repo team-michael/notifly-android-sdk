@@ -407,19 +407,19 @@ class InAppMessageKmpRenderingTest {
     }
 }
 
-internal fun popupCampaign(mode: String?): Campaign =
-    Campaign.fromJSONObject(
-        JSONObject(
-            """
-            {
-              "id": "campaign-a", "channel": "in-app-message", "updated_at": "2026-09-17",
-              "starts": [0], "end": null, "segment_type": "condition", "segment_info": {"groups": []},
-              "triggering_conditions": [[{"type": "event_name", "operator": "=", "operand": "purchase"}]],
-              "message": {
-                "html_url": "https://in-app-message.notifly.tech/original.html",
-                "modal_properties": {"template_name": "test-template"}
-              }
-            }
-            """.trimIndent(),
-        ).apply { getJSONObject("message").put("template_rendering_mode", mode) },
+internal fun popupCampaign(mode: String?): Campaign = Campaign.fromJSONObject(popupCampaignWire().apply { getJSONObject("message").put("template_rendering_mode", mode) })
+
+internal fun popupCampaignWire(): JSONObject =
+    JSONObject(
+        """
+        {
+          "id": "campaign-a", "channel": "in-app-message", "updated_at": "2026-09-17",
+          "starts": [0], "end": null, "segment_type": "condition", "segment_info": {"groups": []},
+          "triggering_conditions": [[{"type": "event_name", "operator": "=", "operand": "purchase"}]],
+          "message": {
+            "html_url": "https://in-app-message.notifly.tech/original.html",
+            "modal_properties": {"template_name": "test-template"}
+          }
+        }
+        """.trimIndent(),
     )

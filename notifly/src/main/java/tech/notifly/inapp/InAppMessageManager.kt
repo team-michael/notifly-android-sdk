@@ -5,16 +5,15 @@ import android.os.Build
 import androidx.annotation.ChecksSdkIntAtLeast
 import tech.notifly.application.IApplicationService
 import tech.notifly.inapp.models.Campaign
-import tech.notifly.inapp.models.Condition
-import tech.notifly.inapp.models.EventBasedConditionType
 import tech.notifly.inapp.models.EventIntermediateCounts
-import tech.notifly.inapp.models.Operator
-import tech.notifly.inapp.models.SegmentConditionUnitType
-import tech.notifly.inapp.models.TriggeringEventFilterGroup
-import tech.notifly.inapp.models.TriggeringEventFilterUnit
-import tech.notifly.inapp.models.TriggeringEventFilters
 import tech.notifly.inapp.models.UserData
-import tech.notifly.inapp.models.ValueType
+import tech.notifly.kmp.segment.evaluateSegment
+import tech.notifly.kmp.segment.matchesEvent
+import tech.notifly.kmp.segment.model.AttributeSnapshot
+import tech.notifly.kmp.segment.model.EvaluationContext
+import tech.notifly.kmp.segment.model.EventCountRow
+import tech.notifly.kmp.segment.model.EventHistory
+import tech.notifly.kmp.segment.model.EventSnapshot
 import tech.notifly.push.interfaces.IInAppMessageEventListener
 import tech.notifly.sdk.NotiflySdkState
 import tech.notifly.sdk.NotiflySdkStateManager
@@ -175,24 +174,19 @@ object InAppMessageManager {
 
     private fun isReEligibleCampaign(
         campaignId: String,
-        delay: Int?,
-        now: Int,
+        displayTime: Long,
     ): Boolean {
-        val hiddenUntil = userData.campaignHiddenUntil[campaignId]
+        val hiddenUntil = userData.campaignHiddenUntil[campaignId]?.toLong()
         if (hiddenUntil != null && hiddenUntil < 0) {
             return false // Infinitely hidden
         }
-
-        val sanitizedDelay = delay ?: 0
-        val displayTime = now + sanitizedDelay
 
         return (hiddenUntil == null) || (displayTime >= hiddenUntil)
     }
 
     private fun isTemplateHiddenByUser(
         templateName: String,
-        delay: Int?,
-        now: Int,
+        displayTime: Long,
     ): Boolean {
         val userProperties = userData.userProperties
 
@@ -205,11 +199,8 @@ object InAppMessageManager {
         // New
         userProperties["hide_in_app_message_until_$templateName"]?.let {
             if (it is Int) {
-                val sanitizedDelay = delay ?: 0
-                val displayTime = now + sanitizedDelay
-
                 if (it < 0) return true // Infinitely hidden
-                if (displayTime < it) return true // Hidden until a certain time
+                if (displayTime < it.toLong()) return true // Hidden until a certain time
             }
         }
 
@@ -273,12 +264,18 @@ object InAppMessageManager {
         val applicationService = NotiflyServiceProvider.getService<IApplicationService>()
         val sanitizedEventName = sanitizeEventName(eventName, isInternalEvent)
         synchronized(eventProcessingLock) {
-            checkCancellationConditions(sanitizedEventName, eventParams)
+            val evaluationAt = NotiflyTimerUtil.getTimestampMillis()
+            val kstDate = InAppMessageUtils.getKSTCalendarDateString(timestampMillis = evaluationAt)
+            val currentEvent = EventSnapshot(sanitizedEventName, eventParams.toSegmentRecord())
+            checkCancellationConditions(currentEvent)
             if (applicationService.isInForeground) {
                 Logger.v("[Notifly] App is in foreground. Scheduling in app messages.")
-                scheduleCampaigns(context, campaigns!!, externalUserId, sanitizedEventName, eventParams)
+                getCampaignsToSchedule(context, campaigns!!, currentEvent, evaluationAt, kstDate).forEach {
+                    Logger.v("[Notifly] Scheduling campaign: $it")
+                    InAppMessageScheduler.schedule(context, it, sanitizedEventName, eventParams)
+                }
             }
-            ingestEventInternal(sanitizedEventName, eventParams, segmentationEventParamKeys)
+            ingestEventInternal(kstDate, sanitizedEventName, eventParams, segmentationEventParamKeys)
         }
     }
 
@@ -387,19 +384,19 @@ object InAppMessageManager {
     }
 
     private fun ingestEventInternal(
+        kstDate: String,
         eventName: String,
         eventParams: Map<String, Any?>,
         segmentationEventParamKeys: List<String>? = null,
     ) {
-        val formattedDate = InAppMessageUtils.getKSTCalendarDateString()
         val keyField = segmentationEventParamKeys?.getOrNull(0)
         val valueField = keyField?.let { eventParams[keyField] }
 
         val predicate: (EventIntermediateCounts) -> Boolean = { row ->
             if (keyField != null && valueField != null) {
-                row.dt == formattedDate && row.name == eventName && row.eventParams[keyField] == valueField
+                row.dt == kstDate && row.name == eventName && row.eventParams[keyField] == valueField
             } else {
-                row.dt == formattedDate && row.name == eventName
+                row.dt == kstDate && row.name == eventName
             }
         }
         val index = eventCounts.indexOfFirst(predicate)
@@ -411,7 +408,7 @@ object InAppMessageManager {
             // If no existing row is found, create a new entry
             eventCounts.add(
                 EventIntermediateCounts(
-                    dt = formattedDate,
+                    dt = kstDate,
                     name = eventName,
                     count = 1,
                     eventParams = eventParams,
@@ -420,31 +417,67 @@ object InAppMessageManager {
         }
     }
 
-    private fun scheduleCampaigns(
-        context: Context,
-        campaigns: List<Campaign>,
-        externalUserId: String?,
-        eventName: String,
-        eventParams: Map<String, Any?>,
-    ) {
-        getCampaignsToSchedule(context, campaigns, externalUserId, eventName, eventParams).forEach {
-            Logger.v("[Notifly] Scheduling campaign: $it")
-            InAppMessageScheduler.schedule(context, it, eventName, eventParams)
-        }
-    }
-
     private fun getCampaignsToSchedule(
         context: Context,
         campaigns: List<Campaign>,
-        externalUserId: String?,
-        eventName: String,
-        eventParams: Map<String, Any?>,
-    ): List<Campaign> =
-        filterCampaignsWithUniqueDelays(
+        event: EventSnapshot,
+        evaluationAt: Long,
+        kstDate: String,
+    ): List<Campaign> {
+        val now = evaluationAt / 1_000
+        val currentExternalUserId = NotiflyStorage.get(context, NotiflyStorageItem.EXTERNAL_USER_ID)
+        val evaluationContext by lazy(LazyThreadSafetyMode.NONE) {
+            EvaluationContext(
+                evaluationAt = evaluationAt,
+                user = AttributeSnapshot(userData.userProperties.toSegmentRecord()),
+                userMetadata =
+                    AttributeSnapshot(
+                        mapOf(
+                            "external_user_id" to currentExternalUserId,
+                            "random_bucket_number" to userData.randomBucketNumber,
+                        ),
+                    ),
+                device =
+                    AttributeSnapshot(
+                        mapOf(
+                            "platform" to userData.platform,
+                            "os_version" to userData.osVersion,
+                            "app_version" to userData.appVersion,
+                            "sdk_version" to userData.sdkVersion,
+                            "sdk_type" to userData.sdkType,
+                        ),
+                    ),
+                event = event,
+                eventHistory = buildEventHistory(campaigns, event.name, kstDate),
+            )
+        }
+        return filterCampaignsWithUniqueDelays(
             campaigns.filter {
-                evaluateCampaignVisibility(context, it, externalUserId, eventName, eventParams)
+                evaluateCampaignVisibility(it, currentExternalUserId, event, now) && evaluateSegment(it.segment, evaluationContext)
             },
         )
+    }
+
+    private fun buildEventHistory(
+        campaigns: List<Campaign>,
+        currentEventName: String,
+        kstDate: String,
+    ): Map<String, EventHistory> {
+        val rowsByEvent = mutableMapOf<String, MutableList<EventCountRow>>()
+        for (campaign in campaigns) {
+            for (name in campaign.segmentEventNames) {
+                rowsByEvent.getOrPut(name) { mutableListOf() }
+            }
+        }
+        if (rowsByEvent.isEmpty()) return emptyMap()
+        for (row in eventCounts) {
+            rowsByEvent[row.name]?.add(EventCountRow(row.dt, row.count.toLong()))
+        }
+        // Campaigns are evaluated before ingestion. The snapshot includes that occurrence once.
+        rowsByEvent[currentEventName]?.add(EventCountRow(kstDate, 1))
+        // Legacy user-state has no coverage metadata. Keep treating its rows and local counts as complete.
+        return rowsByEvent.mapValues { (_, rows) -> EventHistory(rows, allTime = true) }
+    }
 
     private fun filterCampaignsWithUniqueDelays(campaigns: List<Campaign>): List<Campaign> {
         if (campaigns.size <= 1) {
@@ -469,664 +502,35 @@ object InAppMessageManager {
     }
 
     private fun evaluateCampaignVisibility(
-        context: Context,
         campaign: Campaign,
         externalUserId: String?,
-        eventName: String,
-        eventParams: Map<String, Any?>,
+        event: EventSnapshot,
+        now: Long,
     ): Boolean {
-        val now = NotiflyTimerUtil.getTimestampSeconds()
         val templateName = campaign.message.templateName ?: return false
-        val groups = campaign.segmentInfo?.conditionGroup
-
-        if (!campaign.triggeringConditions.match(eventName)) {
-            return false
-        }
-
-        if (campaign.start > now) {
-            return false
-        } else {
-            if (campaign.end != null && campaign.end < now) {
-                return false
-            }
-        }
-
-        if (campaign.triggeringEventFilters != null &&
-            !matchTriggeringEventFilters(
-                eventParams,
-                campaign.triggeringEventFilters,
-            )
-        ) {
-            return false
-        }
+        if (campaign.start > now || (campaign.end != null && campaign.end < now)) return false
+        if (!matchesEvent(campaign.triggeringPredicates, event)) return false
 
         if (campaign.testing) {
-            if (externalUserId == null) {
-                return false
-            }
-            val whitelist = campaign.whitelist!!
-            if (whitelist.indexOf(externalUserId) == -1) {
-                return false
-            }
+            if (externalUserId == null) return false
+            if (externalUserId !in campaign.whitelist!!) return false
         }
 
-        if (!isReEligibleCampaign(campaign.id, campaign.delay, now)) {
-            return false
-        }
-
-        if (isTemplateHiddenByUser(templateName, campaign.delay, now)) {
-            return false
-        }
-
-        if (groups.isNullOrEmpty()) {
-            return true
-        }
-
-        if (groups.any { it.conditions.isEmpty() }) return false
-        return groups.any {
-            it.conditions.all { condition ->
-                matchCondition(context, condition, eventName, eventParams)
-            }
-        }
+        val displayTime = now + (campaign.delay ?: 0).toLong()
+        return isReEligibleCampaign(campaign.id, displayTime) && !isTemplateHiddenByUser(templateName, displayTime)
     }
 
-    private fun matchCondition(
-        context: Context,
-        condition: Condition,
-        currentEventName: String,
-        eventParams: Map<String, Any?>,
-    ): Boolean =
-        when (condition.unit) {
-            SegmentConditionUnitType.EVENT -> matchEventBasedCondition(condition, currentEventName)
-            else -> matchUserPropertyBasedCondition(context, condition, eventParams)
-        }
-
-    private fun matchEventBasedCondition(
-        condition: Condition,
-        currentEventName: String,
-    ): Boolean {
-        val event = condition.event!!
-        val eventConditionType = condition.eventConditionType!!
-        val operator = condition.operator
-        val currentEventCount = if (event == currentEventName) 1 else 0
-        val value =
-            condition.value.let {
-                if (it !is Int) {
-                    Logger.w("[Notifly] Malformed condition: value is not an integer.")
-                    return false
-                } else {
-                    it
-                }
-            }
-
-        val totalCount: Int =
-            when (eventConditionType) {
-                EventBasedConditionType.COUNT_X -> {
-                    eventCounts.filter { it.name == event }.sumOf { it.count } +
-                        currentEventCount
-                }
-
-                EventBasedConditionType.COUNT_X_IN_Y_DAYS -> {
-                    val secondaryValue = condition.secondaryValue ?: return false
-                    val start = InAppMessageUtils.getKSTCalendarDateString(-secondaryValue)
-                    val end = InAppMessageUtils.getKSTCalendarDateString()
-                    val storedCount =
-                        eventCounts
-                            .filter { it.name == event }
-                            .filter { it.dt in start..end }
-                            .sumOf { it.count }
-                    storedCount + if (end in start..end) currentEventCount else 0
-                }
-            }
-
-        return compareEventBasedCondition(totalCount, operator, value)
-    }
-
-    private fun matchUserPropertyBasedCondition(
-        context: Context,
-        condition: Condition,
-        eventParams: Map<String, Any?>,
-    ): Boolean {
-        val unit = condition.unit
-        val operator = condition.operator
-        if (condition.attribute == null) return false
-
-        val userAttributeValue = userData.get(context, unit, condition.attribute)
-
-        if (operator == Operator.IS_NULL || operator == Operator.IS_NOT_NULL) {
-            return when (operator) {
-                Operator.IS_NULL -> !isValuePresent(userAttributeValue)
-                Operator.IS_NOT_NULL -> isValuePresent(userAttributeValue)
-                else -> false // Should never happen
-            }
-        }
-
-        val valueType = condition.valueType ?: return false
-        val useEventParamsAsConditionValue = condition.useEventParamsAsConditionValue ?: false
-
-        val value =
-            if (useEventParamsAsConditionValue) {
-                val comparisonParameter = condition.comparisonParameter ?: return false
-                eventParams[comparisonParameter] ?: return false
-            } else {
-                condition.value
-            }
-
-        if (userAttributeValue == null || value == null) {
-            return false
-        }
-
-        return when (operator) {
-            Operator.EQUALS -> {
-                Comparator.isEqual(
-                    userAttributeValue,
-                    value,
-                    valueType,
-                )
-            }
-
-            Operator.NOT_EQUALS -> {
-                Comparator.isNotEqual(
-                    userAttributeValue,
-                    value,
-                    valueType,
-                )
-            }
-
-            Operator.GREATER_THAN -> {
-                Comparator.isGreaterThan(
-                    userAttributeValue,
-                    value,
-                    valueType,
-                )
-            }
-
-            Operator.GREATER_THAN_OR_EQUAL -> {
-                Comparator.isGreaterThanOrEqual(
-                    userAttributeValue,
-                    value,
-                    valueType,
-                )
-            }
-
-            Operator.LESS_THAN -> {
-                Comparator.isLessThan(
-                    userAttributeValue,
-                    value,
-                    valueType,
-                )
-            }
-
-            Operator.LESS_THAN_OR_EQUAL -> {
-                Comparator.isLessThanOrEqual(
-                    userAttributeValue,
-                    value,
-                    valueType,
-                )
-            }
-
-            Operator.CONTAINS -> {
-                Comparator.contains(
-                    userAttributeValue,
-                    value,
-                    valueType,
-                )
-            }
-
-            else -> {
-                false
-            } // Should never happen
-        }
-    }
-
-    private fun compareEventBasedCondition(
-        count: Int,
-        op: Operator,
-        value: Int,
-    ): Boolean =
-        when (op) {
-            Operator.EQUALS -> count == value
-            Operator.GREATER_THAN -> count > value
-            Operator.GREATER_THAN_OR_EQUAL -> count >= value
-            Operator.LESS_THAN -> count < value
-            Operator.LESS_THAN_OR_EQUAL -> count <= value
-            else -> false
-        }
-
-    private fun checkCancellationConditions(
-        eventName: String,
-        eventParams: Map<String, Any?>,
-    ) {
+    private fun checkCancellationConditions(event: EventSnapshot) {
         val scheduledCampaignIds = InAppMessageScheduler.getScheduledCampaignIds()
         if (scheduledCampaignIds.isEmpty()) return
 
         val currentCampaigns = campaigns ?: return
         for (campaignId in scheduledCampaignIds) {
             val campaign = currentCampaigns.find { it.id == campaignId } ?: continue
-            val cancellationConditions = campaign.cancellationConditions ?: continue
-
-            if (!cancellationConditions.match(eventName)) continue
-            if (campaign.cancellationEventFilters != null &&
-                !matchTriggeringEventFilters(eventParams, campaign.cancellationEventFilters)
-            ) {
-                continue
-            }
-
-            InAppMessageScheduler.deschedule(campaignId)
+            val predicates = campaign.cancellationPredicates ?: continue
+            if (matchesEvent(predicates, event)) InAppMessageScheduler.deschedule(campaignId)
         }
     }
-
-    private fun matchTriggeringEventFilters(
-        eventParams: Map<String, Any?>,
-        filters: TriggeringEventFilters,
-    ): Boolean =
-        filters.filters.any {
-            matchTriggeringEventFilterGroup(eventParams, it)
-        }
-
-    private fun matchTriggeringEventFilterGroup(
-        eventParams: Map<String, Any?>,
-        group: TriggeringEventFilterGroup,
-    ): Boolean = group.all { matchTriggeringEventFilter(eventParams, it) }
-
-    private fun matchTriggeringEventFilter(
-        eventParams: Map<String, Any?>,
-        filter: TriggeringEventFilterUnit,
-    ): Boolean {
-        val keyName = filter.key
-        val operator = filter.operator
-        val valueType = filter.valueType
-        val value = filter.value
-
-        val eventParamValue = eventParams[keyName]
-
-        if (operator == Operator.IS_NULL || operator == Operator.IS_NOT_NULL) {
-            return when (operator) {
-                Operator.IS_NULL -> !isValuePresent(eventParamValue)
-                Operator.IS_NOT_NULL -> isValuePresent(eventParamValue)
-                else -> false // Should never happen
-            }
-        }
-
-        if (eventParamValue == null || value == null || valueType == null) {
-            return false
-        }
-
-        return when (operator) {
-            Operator.EQUALS -> {
-                Comparator.isEqual(
-                    eventParamValue,
-                    value,
-                    valueType,
-                )
-            }
-
-            Operator.NOT_EQUALS -> {
-                Comparator.isNotEqual(
-                    eventParamValue,
-                    value,
-                    valueType,
-                )
-            }
-
-            Operator.GREATER_THAN -> {
-                Comparator.isGreaterThan(
-                    eventParamValue,
-                    value,
-                    valueType,
-                )
-            }
-
-            Operator.GREATER_THAN_OR_EQUAL -> {
-                Comparator.isGreaterThanOrEqual(
-                    eventParamValue,
-                    value,
-                    valueType,
-                )
-            }
-
-            Operator.LESS_THAN -> {
-                Comparator.isLessThan(
-                    eventParamValue,
-                    value,
-                    valueType,
-                )
-            }
-
-            Operator.LESS_THAN_OR_EQUAL -> {
-                Comparator.isLessThanOrEqual(
-                    eventParamValue,
-                    value,
-                    valueType,
-                )
-            }
-
-            Operator.CONTAINS -> {
-                Comparator.contains(
-                    eventParamValue,
-                    value,
-                    valueType,
-                )
-            }
-
-            else -> {
-                false
-            } // Should never happen
-        }
-    }
-
-    private class Comparator {
-        companion object {
-            @Throws(ClassCastException::class, NumberFormatException::class)
-            private fun cast(
-                value: Any,
-                type: String,
-            ): Any =
-                when (type) {
-                    "TEXT" -> {
-                        value as? String ?: value.toString()
-                    }
-
-                    "INT" -> {
-                        when (value) {
-                            is Int -> value
-                            is String -> value.toIntOrNull() ?: throw NumberFormatException()
-                            else -> throw ClassCastException()
-                        }
-                    }
-
-                    "BOOL" -> {
-                        when (value) {
-                            is Boolean -> {
-                                value
-                            }
-
-                            is String -> {
-                                when (value) {
-                                    "true" -> true
-                                    "false" -> false
-                                    else -> throw ClassCastException()
-                                }
-                            }
-
-                            else -> {
-                                throw ClassCastException()
-                            }
-                        }
-                    }
-
-                    "ARRAY" -> {
-                        value as? List<*> ?: throw ClassCastException()
-                    }
-
-                    else -> {
-                        throw ClassCastException("Unrecoverable type mismatch: invalid type $type")
-                    }
-                }
-
-            fun isEqual(
-                a: Any,
-                b: Any,
-                type: ValueType,
-            ): Boolean =
-                try {
-                    when (type) {
-                        ValueType.TEXT -> {
-                            cast(
-                                a,
-                                type.toString(),
-                            ) as String == cast(b, type.toString()) as String
-                        }
-
-                        ValueType.INT -> {
-                            cast(a, type.toString()) as Int ==
-                                cast(
-                                    b,
-                                    type.toString(),
-                                ) as Int
-                        }
-
-                        ValueType.BOOL -> {
-                            cast(
-                                a,
-                                type.toString(),
-                            ) as Boolean == cast(b, type.toString()) as Boolean
-                        }
-                    }
-                } catch (error: Exception) {
-                    Logger.d("[Notifly] ${error.message}")
-                    false
-                }
-
-            fun isNotEqual(
-                a: Any,
-                b: Any,
-                type: ValueType,
-            ): Boolean =
-                try {
-                    when (type) {
-                        ValueType.TEXT -> {
-                            cast(
-                                a,
-                                type.toString(),
-                            ) as String != cast(b, type.toString()) as String
-                        }
-
-                        ValueType.INT -> {
-                            cast(a, type.toString()) as Int !=
-                                cast(
-                                    b,
-                                    type.toString(),
-                                ) as Int
-                        }
-
-                        ValueType.BOOL -> {
-                            cast(
-                                a,
-                                type.toString(),
-                            ) as Boolean != cast(b, type.toString()) as Boolean
-                        }
-                    }
-                } catch (error: Exception) {
-                    Logger.d("[Notifly] ${error.message}")
-                    false
-                }
-
-            fun isGreaterThan(
-                a: Any,
-                b: Any,
-                type: ValueType,
-            ): Boolean =
-                try {
-                    when (type) {
-                        ValueType.TEXT -> {
-                            cast(a, type.toString()) as String >
-                                cast(
-                                    b,
-                                    type.toString(),
-                                ) as String
-                        }
-
-                        ValueType.INT -> {
-                            cast(a, type.toString()) as Int >
-                                cast(
-                                    b,
-                                    type.toString(),
-                                ) as Int
-                        }
-
-                        ValueType.BOOL -> {
-                            cast(
-                                a,
-                                type.toString(),
-                            ) as Boolean > cast(b, type.toString()) as Boolean
-                        }
-                    }
-                } catch (error: Exception) {
-                    Logger.d("[Notifly] ${error.message}")
-                    false
-                }
-
-            fun isGreaterThanOrEqual(
-                a: Any,
-                b: Any,
-                type: ValueType,
-            ): Boolean =
-                try {
-                    when (type) {
-                        ValueType.TEXT -> {
-                            cast(
-                                a,
-                                type.toString(),
-                            ) as String >= cast(b, type.toString()) as String
-                        }
-
-                        ValueType.INT -> {
-                            cast(a, type.toString()) as Int >=
-                                cast(
-                                    b,
-                                    type.toString(),
-                                ) as Int
-                        }
-
-                        ValueType.BOOL -> {
-                            cast(
-                                a,
-                                type.toString(),
-                            ) as Boolean >= cast(b, type.toString()) as Boolean
-                        }
-                    }
-                } catch (error: Exception) {
-                    Logger.d("[Notifly] ${error.message}")
-                    false
-                }
-
-            fun isLessThan(
-                a: Any,
-                b: Any,
-                type: ValueType,
-            ): Boolean =
-                try {
-                    when (type) {
-                        ValueType.TEXT -> {
-                            (
-                                cast(
-                                    a,
-                                    type.toString(),
-                                ) as String
-                            ) < (cast(b, type.toString()) as String)
-                        }
-
-                        ValueType.INT -> {
-                            (
-                                cast(
-                                    a,
-                                    type.toString(),
-                                ) as Int
-                            ) < (cast(b, type.toString()) as Int)
-                        }
-
-                        ValueType.BOOL -> {
-                            (
-                                cast(
-                                    a,
-                                    type.toString(),
-                                ) as Boolean
-                            ) < (cast(b, type.toString()) as Boolean)
-                        }
-                    }
-                } catch (error: Exception) {
-                    Logger.d("[Notifly] ${error.message}")
-                    false
-                }
-
-            fun isLessThanOrEqual(
-                a: Any,
-                b: Any,
-                type: ValueType,
-            ): Boolean =
-                try {
-                    when (type) {
-                        ValueType.TEXT -> {
-                            (
-                                cast(
-                                    a,
-                                    type.toString(),
-                                ) as String
-                            ) <= (cast(b, type.toString()) as String)
-                        }
-
-                        ValueType.INT -> {
-                            (cast(a, type.toString()) as Int) <= (
-                                cast(
-                                    b,
-                                    type.toString(),
-                                ) as Int
-                            )
-                        }
-
-                        ValueType.BOOL -> {
-                            (
-                                cast(
-                                    a,
-                                    type.toString(),
-                                ) as Boolean
-                            ) <= (cast(b, type.toString()) as Boolean)
-                        }
-                    }
-                } catch (error: Exception) {
-                    Logger.d("[Notifly] ${error.message}")
-                    false
-                }
-
-            fun contains(
-                a: Any,
-                b: Any,
-                type: ValueType,
-            ): Boolean =
-                try {
-                    val castedA = cast(a, "ARRAY") as List<*>
-                    when (type) {
-                        ValueType.TEXT -> {
-                            castedA.contains(
-                                cast(
-                                    b,
-                                    type.toString(),
-                                ) as String,
-                            )
-                        }
-
-                        ValueType.INT -> {
-                            castedA.contains(
-                                cast(
-                                    b,
-                                    type.toString(),
-                                ) as Int,
-                            )
-                        }
-
-                        ValueType.BOOL -> {
-                            castedA.contains(
-                                cast(
-                                    b,
-                                    type.toString(),
-                                ) as Boolean,
-                            )
-                        }
-                    }
-                } catch (error: Exception) {
-                    Logger.d("[Notifly] ${error.message}")
-                    false
-                }
-        }
-    }
-
-    private fun isValuePresent(value: Any?): Boolean =
-        when (value) {
-            null -> false
-            is String -> value.isNotEmpty()
-            else -> true
-        }
 
     private val eventListeners = mutableListOf<IInAppMessageEventListener>()
 

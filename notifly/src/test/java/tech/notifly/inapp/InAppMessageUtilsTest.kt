@@ -15,9 +15,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import java.text.SimpleDateFormat
-import java.util.Calendar
-import java.util.Locale
 
 @RunWith(RobolectricTestRunner::class)
 class InAppMessageUtilsTest {
@@ -114,26 +111,6 @@ class InAppMessageUtilsTest {
     }
 
     @Test
-    fun `getKSTCalendarDateString should return KST date string with offset`() {
-        // Given
-        val daysOffset = 1
-        val expectedDate =
-            Calendar
-                .getInstance()
-                .apply {
-                    add(Calendar.DAY_OF_YEAR, daysOffset)
-                }.time
-        val expectedFormat = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
-        val expectedDateString = expectedFormat.format(expectedDate)
-
-        // When
-        val actualDateString = InAppMessageUtils.getKSTCalendarDateString(daysOffset)
-
-        // Then
-        assertEquals(expectedDateString, actualDateString)
-    }
-
-    @Test
     fun `getViewDimensions should return correct width when width_vw is specified`() {
         // Given
         val modalProps =
@@ -202,48 +179,11 @@ class InAppMessageUtilsTest {
     }
 
     @Test
-    fun `getKSTCalendarDateString should return current date when offset is 0`() {
-        // Given
-        val expectedDate = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Calendar.getInstance().time)
-
-        // When
-        val result = InAppMessageUtils.getKSTCalendarDateString(0)
-
-        // Then
-        assertEquals(expectedDate, result)
-    }
-
-    @Test
-    fun `getKSTCalendarDateString should return future date when offset is positive`() {
-        // Given
-        val offset = 3
-        val expectedDate =
-            Calendar.getInstance().apply {
-                add(Calendar.DAY_OF_YEAR, offset)
-            }
-        val expectedDateString = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(expectedDate.time)
-
-        // When
-        val result = InAppMessageUtils.getKSTCalendarDateString(offset)
-
-        // Then
-        assertEquals(expectedDateString, result)
-    }
-
-    @Test
-    fun `getKSTCalendarDateString should return past date when offset is negative`() {
-        // Given
-        val offset = -2
-        val expectedDate =
-            Calendar.getInstance().apply {
-                add(Calendar.DAY_OF_YEAR, offset)
-            }
-        val expectedDateString = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(expectedDate.time)
-
-        // When
-        val result = InAppMessageUtils.getKSTCalendarDateString(offset)
-
-        // Then
-        assertEquals(expectedDateString, result)
+    fun `getKSTCalendarDateString uses Seoul midnight and supports day offsets`() {
+        val midnightInSeoul = 1_767_193_200_000L
+        assertEquals("2025-12-31", InAppMessageUtils.getKSTCalendarDateString(timestampMillis = midnightInSeoul - 1))
+        assertEquals("2026-01-01", InAppMessageUtils.getKSTCalendarDateString(timestampMillis = midnightInSeoul))
+        assertEquals("2026-01-04", InAppMessageUtils.getKSTCalendarDateString(3, midnightInSeoul))
+        assertEquals("2025-12-30", InAppMessageUtils.getKSTCalendarDateString(-2, midnightInSeoul))
     }
 }
