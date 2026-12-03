@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.25.0] - 2026-12-03
+
+### Changed
+
+- Use shared KMP Core v0.2.0 to evaluate in-app popup segments, triggers, and cancellation conditions.
+
+### Fixed
+
+- Evaluate user identity conditions and testing allowlists against the current account after a user switch.
+- Compare campaign start, end, and delayed re-eligibility timestamps in 64 bits.
+
 ## [1.24.4] - 2026-11-12
 
 ### Added
