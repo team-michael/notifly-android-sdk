@@ -24,6 +24,7 @@ import tech.notifly.push.PushNotificationManager
 import tech.notifly.push.interfaces.IInAppMessageEventListener
 import tech.notifly.push.interfaces.INotificationClickListener
 import tech.notifly.push.interfaces.INotificationInterceptor
+import tech.notifly.push.interfaces.IPushClickURLHandler
 import tech.notifly.sdk.ISdkLifecycleListener
 import tech.notifly.sdk.NotiflySdkControlToken
 import tech.notifly.sdk.NotiflySdkInfo
@@ -493,6 +494,20 @@ object Notifly {
                 ),
             ),
         )
+    }
+
+    /**
+     * Sets the URL handler for Notifly push notification taps.
+     *
+     * Register or clear the handler on the main thread. Register in `Application.onCreate`
+     * to handle taps that launch the app. The SDK calls the handler synchronously and tracks
+     * the click regardless of its return value.
+     *
+     * @param handler The new handler, or null to restore default URL handling.
+     */
+    @JvmStatic
+    fun setPushClickURLHandler(handler: IPushClickURLHandler?) {
+        PushNotificationManager.setClickURLHandler(handler)
     }
 
     /**

@@ -89,39 +89,36 @@ class NotificationOpenedActivity : AppCompatActivity() {
         // Fire callbacks for push click event
         PushNotificationManager.notificationOpened(notification)
 
-        navigateTo(url)
+        navigateTo(url, notification)
     }
 
-    private fun navigateTo(url: String?) {
+    private fun navigateTo(
+        url: String?,
+        notification: IPushNotification? = null,
+    ) {
         try {
             val applicationService = NotiflyServiceProvider.getService<IApplicationService>()
             if (!applicationService.isInForeground) {
                 applicationService.entryState = ApplicationEntryAction.NOTIFICATION_CLICK
             }
-            // Open the URL or launch the app
-            val destinationIntent = getIntent(url)
-            if (destinationIntent != null) {
-                startActivity(destinationIntent)
+            val uri = url?.let { Uri.parse(it.trim { char -> char <= ' ' }) }
+            val destinationIntent = getIntent(uri) ?: return
+            if (notification != null && uri != null && PushNotificationManager.handlePushClickURL(uri, notification)) {
+                return
             }
+
+            startActivity(destinationIntent)
         } catch (e: Exception) {
             Logger.w("Failed to open URL or launch app", e)
         }
     }
 
-    private fun getIntent(url: String?): Intent? {
-        val uri =
-            if (url != null) {
-                Uri.parse(url.trim { it <= ' ' })
-            } else {
-                null
-            }
-
-        return if (uri != null) {
+    private fun getIntent(uri: Uri?): Intent? =
+        if (uri != null) {
             OSUtil.openURLInBrowserIntent(uri)
         } else {
             packageManager.getLaunchIntentForPackage(packageName)?.apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
         }
-    }
 }

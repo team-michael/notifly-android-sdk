@@ -49,6 +49,8 @@ jobs:
       run: ./gradlew ktlintCheck
 
     - name: Run tests
+      env:
+        JAVA_TOOL_OPTIONS: -Drobolectric.dependency.repo.url=https://repo.maven.apache.org/maven2
       run: ./gradlew :notifly:testDebugUnitTest --rerun-tasks
 
   review:
