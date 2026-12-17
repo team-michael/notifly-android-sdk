@@ -58,22 +58,38 @@ object Notifly {
      * @param context The context of the application.
      * @param projectId The project ID of the Notifly project.
      * @param username Provided username of the Notifly Project.
-     * @param password Provided password of the Notifly Project.
      */
     @JvmStatic
     fun initialize(
         context: Context,
         projectId: String,
         username: String,
-        password: String,
     ) {
         if (!NotiflyUtil.isValidProjectId(projectId)) {
             Logger.e("Invalid project ID. Please check your project ID.")
             return
         }
-        storeProjectMetadata(context, projectId, username, password)
+        // Background initialization and legacy authentication still require a stored value.
+        storeProjectMetadata(context, projectId, username, username)
         initializeWithContext(context)
     }
+
+    /**
+     * Initialize Notifly SDK from the context.
+     * @param password Ignored. Kept for compatibility with existing integrations.
+     */
+    @JvmStatic
+    @Deprecated(
+        message = "Use initialize(context, projectId, username). The password parameter is ignored.",
+        replaceWith = ReplaceWith("initialize(context, projectId, username)"),
+    )
+    @Suppress("UNUSED_PARAMETER")
+    fun initialize(
+        context: Context,
+        projectId: String,
+        username: String,
+        password: String,
+    ) = initialize(context, projectId, username)
 
     /**
      * Initialize Notifly SDK from the context.
