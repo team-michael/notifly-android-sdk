@@ -5,6 +5,7 @@ import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+import tech.notifly.Notifly
 import tech.notifly.application.IApplicationService
 import tech.notifly.http.IHttpClient
 import tech.notifly.inapp.InAppMessageManager
@@ -37,6 +38,22 @@ object NotiflyLogUtil {
         eventParams: Map<String, Any?> = emptyMap(),
         segmentationEventParamKeys: List<String>? = null,
         isInternalEvent: Boolean = false,
+    ) = logEventNonBlocking(
+        context,
+        eventName,
+        eventParams,
+        segmentationEventParamKeys,
+        isInternalEvent,
+        Notifly.shouldUploadEvent(isInternalEvent),
+    )
+
+    internal fun logEventNonBlocking(
+        context: Context,
+        eventName: String,
+        eventParams: Map<String, Any?>,
+        segmentationEventParamKeys: List<String>?,
+        isInternalEvent: Boolean,
+        shouldUpload: Boolean,
     ) {
         GlobalScope.launch {
             try {
@@ -46,6 +63,7 @@ object NotiflyLogUtil {
                     eventParams,
                     segmentationEventParamKeys,
                     isInternalEvent,
+                    shouldUpload,
                 )
             } catch (e: Exception) {
                 Logger.e("[Notifly] Failed logging the event. $e")
@@ -59,6 +77,22 @@ object NotiflyLogUtil {
         eventParams: Map<String, Any?> = emptyMap(),
         segmentationEventParamKeys: List<String>? = null,
         isInternalEvent: Boolean = false,
+    ) = logEvent(
+        context,
+        eventName,
+        eventParams,
+        segmentationEventParamKeys,
+        isInternalEvent,
+        Notifly.shouldUploadEvent(isInternalEvent),
+    )
+
+    internal suspend fun logEvent(
+        context: Context,
+        eventName: String,
+        eventParams: Map<String, Any?>,
+        segmentationEventParamKeys: List<String>?,
+        isInternalEvent: Boolean,
+        shouldUpload: Boolean,
     ) {
         if (eventName.isEmpty()) {
             Logger.e("[Notifly] eventName must be provided.")
@@ -80,6 +114,8 @@ object NotiflyLogUtil {
                 segmentationEventParamKeys,
             )
         }
+
+        if (!shouldUpload) return
 
         /**
          * Required Parameters:

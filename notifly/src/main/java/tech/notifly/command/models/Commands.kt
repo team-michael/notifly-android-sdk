@@ -3,6 +3,7 @@ package tech.notifly.command.models
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import tech.notifly.Notifly
 import tech.notifly.inapp.InAppMessageManager
 import tech.notifly.kmp.identity.UserIdTransitionPolicy
 import tech.notifly.sdk.NotiflySdkState
@@ -111,6 +112,7 @@ class TrackEventCommand(
     override val payload: TrackEventPayload,
 ) : CommandBase() {
     override val commandType = CommandType.TRACK_EVENT
+    private val shouldUpload = Notifly.shouldUploadEvent(payload.isInternalEvent)
 
     override fun execute() {
         super.execute()
@@ -120,6 +122,7 @@ class TrackEventCommand(
             payload.eventParams,
             payload.segmentationEventParamKeys,
             payload.isInternalEvent,
+            shouldUpload,
         )
     }
 }

@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Add `Notifly.setEventLoggingEnabled(false)` to stop custom event uploads. Uploads default to enabled in each app process. The in-memory setting works before initialization and survives user changes.
+  Each event keeps the setting in effect when tracked. Earlier uploads and retries continue, and re-enabling never uploads skipped events.
+  Local event counts, in-app message triggers and cancellations, and SDK-generated events keep working. Skipped events do not contribute to server-side segments, journeys, or conversions.
+  Server-rendered popups may still send the triggering event name and parameters to the rendering service.
+
 ## [1.27.0] - 2026-12-17
 
 ### Added

@@ -50,6 +50,9 @@ object Notifly {
     private var isInitialized: Boolean = false
     private val initLock: Any = Any()
 
+    @Volatile
+    private var customEventUploadEnabled = true
+
     @JvmStatic
     val preferences = NotiflySdkPrefs
 
@@ -481,8 +484,30 @@ object Notifly {
     }
 
     /**
+     * Controls custom event uploads. You can call this before [initialize]. The setting lives
+     * in memory across user changes and defaults to true each time the app process starts.
+     *
+     * Each [trackEvent] call keeps its upload decision, including any retries. Re-enabling
+     * uploads never sends events skipped while disabled. Skipped events do not contribute
+     * to server-side segments, journeys, or conversions.
+     *
+     * Local counts, in-app message triggers and cancellations, and SDK-generated events
+     * continue as usual. Server-rendered popups may still send the triggering event name
+     * and parameters to the rendering service.
+     *
+     * @param enabled Whether to upload subsequent custom events.
+     */
+    @JvmStatic
+    fun setEventLoggingEnabled(enabled: Boolean) {
+        customEventUploadEnabled = enabled
+    }
+
+    internal fun shouldUploadEvent(isInternalEvent: Boolean): Boolean = isInternalEvent || customEventUploadEnabled
+
+    /**
      * Tracks an event with the given event name and event parameters.
      * Event parameters are key-value pairs that can be used to provide additional information about the event.
+     * See [setEventLoggingEnabled] to control uploads.
      *
      * @param context The context of the application.
      * @param eventName The name of the event.
