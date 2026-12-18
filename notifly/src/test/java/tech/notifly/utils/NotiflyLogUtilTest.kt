@@ -2,33 +2,58 @@ package tech.notifly.utils
 
 import android.content.Context
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.mockkConstructor
 import io.mockk.mockkObject
 import io.mockk.unmockkAll
+import io.mockk.verify
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runTest
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.shadows.ShadowLooper
+import tech.notifly.Notifly
+import tech.notifly.application.ApplicationService
 import tech.notifly.application.IApplicationService
 import tech.notifly.http.HttpResponse
 import tech.notifly.http.IHttpClient
+import tech.notifly.inapp.InAppMessageManager
+import tech.notifly.inapp.InAppMessageScheduler
+import tech.notifly.inapp.models.Campaign
+import tech.notifly.inapp.models.EventIntermediateCounts
+import tech.notifly.inapp.models.UserData
+import tech.notifly.inapp.popupCampaign
+import tech.notifly.inapp.popupCampaignWire
+import tech.notifly.kmp.popup.PopupFactory
+import tech.notifly.kmp.popup.PopupRenderer
+import tech.notifly.sdk.ISdkLifecycleListener
+import tech.notifly.sdk.NotiflySdkState
+import tech.notifly.sdk.NotiflySdkStateManager
 import tech.notifly.services.NotiflyServiceProvider
 import tech.notifly.storage.NotiflyStorage
 import tech.notifly.storage.NotiflyStorageItem
+import java.util.concurrent.TimeUnit
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 class NotiflyLogUtilTest {
     private lateinit var context: Context
+    private lateinit var applicationService: IApplicationService
     private lateinit var httpClient: IHttpClient
     private lateinit var requestBodies: MutableList<JSONObject>
     private lateinit var requestBodySnapshots: MutableList<String>
@@ -67,7 +92,7 @@ class NotiflyLogUtilTest {
         every { NotiflyTimerUtil.getTimestampMillis() } returns TIMESTAMP_MILLIS
         every { NotiflyTimerUtil.getTimestampMicros() } returns TIMESTAMP_MICROS
 
-        val applicationService = mockk<IApplicationService>()
+        applicationService = mockk()
         every { applicationService.current } returns null
 
         mockkObject(NotiflyServiceProvider)
@@ -81,8 +106,174 @@ class NotiflyLogUtilTest {
 
     @After
     fun tearDown() {
+        Notifly.setEventLoggingEnabled(true)
+        InAppMessageScheduler.descheduleAll()
         unmockkAll()
     }
+
+    @Test
+    fun `disabling before initialization survives initialization and a user change`() =
+        runTest {
+            captureSuccessfulRequests()
+            val initialized = Notifly::class.java.getDeclaredField("isInitialized").apply { isAccessible = true }
+            val wasInitialized = initialized.getBoolean(null)
+            val previousState = NotiflySdkStateManager.getState()
+            val listener = mockk<ISdkLifecycleListener>(relaxed = true)
+            NotiflySdkStateManager.addSdkLifecycleListener(listener)
+            try {
+                isolateInitialization()
+                initialized.setBoolean(null, false)
+                NotiflySdkStateManager.setState(NotiflySdkState.NOT_INITIALIZED)
+                NotiflyLogUtil.logEvent(context, "default")
+                Notifly.setEventLoggingEnabled(false)
+                Notifly.initialize(context, PROJECT_ID, "test-user")
+                assertEquals(NotiflySdkState.READY, NotiflySdkStateManager.getState())
+                NotiflyLogUtil.logEvent(context, "after_init")
+
+                Notifly.setUserId(context, "another-user")
+                verify(timeout = 5000) { listener.onStateChanged(NotiflySdkState.REFRESHING, NotiflySdkState.READY) }
+                NotiflyLogUtil.logEvent(context, "after_user_change")
+                assertEquals(listOf("default", "set_user_properties"), uploadedNames())
+            } finally {
+                NotiflySdkStateManager.removeSdkLifecycleListener(listener)
+                NotiflySdkStateManager.setState(previousState)
+                initialized.setBoolean(null, wasInitialized)
+            }
+        }
+
+    private fun isolateInitialization() {
+        mockkConstructor(ApplicationService::class)
+        every { anyConstructed<ApplicationService>().start(context) } returns Unit
+        every { NotiflyServiceProvider.register(IApplicationService::class.java, any()) } returns Unit
+        every { NotiflyServiceProvider.register(IHttpClient::class.java, any()) } returns Unit
+        every { NotiflyStorage.put(context, any<NotiflyStorageItem<String?>>(), any()) } returns Unit
+        every { NotiflyStorage.get(context, NotiflyStorageItem.USERNAME) } returns "test-user"
+        every { NotiflyStorage.get(context, NotiflyStorageItem.PASSWORD) } returns "test-user"
+        mockkObject(NotiflySdkStateManager, InAppMessageManager)
+        every { NotiflySdkStateManager.addSdkLifecycleListener(any()) } returns Unit
+        coEvery { InAppMessageManager.refresh(context, any()) } returns Unit
+    }
+
+    @Test
+    fun `disabled custom event still reaches in app evaluation`() =
+        runTest {
+            val campaign =
+                Campaign.fromJSONObject(
+                    popupCampaignWire()
+                        .put("delay", 5)
+                        .put("triggering_conditions", JSONArray("""[[{"type":"event_name","operator":"=","operand":"content_viewed"}]]"""))
+                        .put("triggering_event_filters", JSONArray("""[[{"key":"category","operator":"=","value_type":"TEXT","value":"english"}]]"""))
+                        .put("cancellation_conditions", JSONArray("""[[{"type":"event_name","operator":"=","operand":"cancel"}]]""")),
+                )
+            val counts = initializeCampaign(campaign)
+            Notifly.setEventLoggingEnabled(false)
+            val keys = listOf("category")
+            NotiflyLogUtil.logEvent(context, "content_viewed", mapOf("category" to "math"), keys)
+            assertTrue(InAppMessageScheduler.getScheduledCampaignIds().isEmpty())
+            NotiflyLogUtil.logEvent(context, "content_viewed", mapOf("category" to "english"), keys)
+            assertEquals(listOf(campaign.id), InAppMessageScheduler.getScheduledCampaignIds())
+            NotiflyLogUtil.logEvent(context, "cancel")
+            assertTrue(InAppMessageScheduler.getScheduledCampaignIds().isEmpty())
+            ShadowLooper.idleMainLooper(5, TimeUnit.SECONDS)
+            assertNull(shadowOf(RuntimeEnvironment.getApplication()).nextStartedActivity)
+            assertEquals(
+                listOf(Triple("content_viewed", "math", 1), Triple("content_viewed", "english", 1), Triple("cancel", null, 1)),
+                counts.map { Triple(it.name, it.eventParams["category"], it.count) },
+            )
+            coVerify(exactly = 0) { httpClient.post(any(), any(), any()) }
+        }
+
+    @Test
+    fun `disabled custom event can still provide parameters to a server rendered popup`() =
+        runTest {
+            val renderer = mockk<PopupRenderer>()
+            mockkObject(PopupFactory)
+            every { PopupFactory.create(any()) } returns renderer
+            every { renderer.render(any(), any()) } returns mockk(relaxed = true)
+            initializeCampaign(popupCampaign("ssr"))
+            val params = mapOf("amount" to 100)
+            Notifly.setEventLoggingEnabled(false)
+            NotiflyLogUtil.logEvent(context, "purchase", params)
+            ShadowLooper.idleMainLooper()
+
+            verify(exactly = 1) { renderer.render(match { it.eventName == "purchase" && it.eventParams == params }, any()) }
+            coVerify(exactly = 0) { httpClient.post(any(), any(), any()) }
+        }
+
+    @Test
+    fun `disabled custom events do not affect internal events or their payloads`() =
+        runTest {
+            captureSuccessfulRequests()
+            Notifly.setEventLoggingEnabled(false)
+            NotiflyLogUtil.logEvent(context, "content_viewed", mapOf("category" to "english"))
+            NotiflyUserUtil.sessionStart(context)
+            NotiflyUserUtil.setUserProperties(context, mapOf("member" to true))
+            for (name in listOf("in_app_message_show", "main_button_click", "push_click")) {
+                NotiflyLogUtil.logEvent(context, name, mapOf("campaign_id" to "campaign-a"), isInternalEvent = true)
+            }
+            NotiflyLogUtil.logEvent(context, "session_start")
+
+            assertEquals(listOf("session_start", "set_user_properties", "in_app_message_show", "main_button_click", "push_click"), uploadedNames())
+            requestBodies.map(::eventData).forEach {
+                assertTrue(it.getBoolean("is_internal_event"))
+                assertFalse(it.toString().contains("content_viewed"))
+                assertFalse(it.toString().contains("english"))
+            }
+        }
+
+    @Test
+    fun `disabled event without an activity skips evaluation and retries while accepted events keep retrying`() =
+        runTest {
+            mockkObject(InAppMessageManager)
+            coEvery { httpClient.post(any(), any(), any()) } answers {
+                captureRequestBody(secondArg())
+                if (requestBodies.size == 1) {
+                    Notifly.setEventLoggingEnabled(false)
+                    HttpResponse(statusCode = 500, payload = null)
+                } else {
+                    HttpResponse(statusCode = 200, payload = "{}")
+                }
+            }
+            Notifly.setEventLoggingEnabled(false)
+            NotiflyLogUtil.logEvent(context, "blocked")
+            verify(exactly = 0) {
+                InAppMessageManager.maybeScheduleInAppMessagesAndIngestEvent(any(), any(), any(), any(), any(), any())
+                NotiflyStorage.get(context, NotiflyStorageItem.COGNITO_ID_TOKEN)
+            }
+            coVerify(exactly = 0) {
+                NotiflyAuthUtil.getNotiflyUserId(context)
+                NotiflyFirebaseUtil.getFcmToken()
+                httpClient.post(any(), any(), any())
+            }
+
+            Notifly.setEventLoggingEnabled(true)
+            NotiflyLogUtil.logEvent(context, "accepted")
+            NotiflyLogUtil.logEvent(context, "blocked_again")
+            Notifly.setEventLoggingEnabled(true)
+            NotiflyLogUtil.logEvent(context, "next")
+            assertEquals(listOf("accepted", "accepted", "next"), uploadedNames())
+        }
+
+    private suspend fun initializeCampaign(campaign: Campaign): List<EventIntermediateCounts> {
+        captureSuccessfulRequests()
+        every { applicationService.current } returns mockk()
+        every { applicationService.isInForeground } returns true
+        val counts = mutableListOf<EventIntermediateCounts>()
+        val state = NotiflySyncStateUtil.FetchStateOutput(mutableListOf(campaign), counts, UserData.getSkeleton(context))
+        mockkObject(NotiflySyncStateUtil)
+        coEvery { NotiflySyncStateUtil.fetchState(context) } returns state
+        InAppMessageManager.initialize(context)
+        return counts
+    }
+
+    private fun captureSuccessfulRequests() {
+        coEvery { httpClient.post(any(), any(), any()) } answers {
+            captureRequestBody(secondArg())
+            HttpResponse(statusCode = 200, payload = "{}")
+        }
+    }
+
+    private fun uploadedNames() = requestBodies.map { eventData(it).getString("name") }
 
     @Test
     fun `retry reuses the original request payload`() =

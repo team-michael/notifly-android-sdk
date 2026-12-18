@@ -11,6 +11,7 @@ import io.mockk.mockkObject
 import io.mockk.unmockkAll
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runTest
+import org.junit.After
 import org.junit.Before
 import org.junit.Test
 import tech.notifly.command.CommandDispatcher
@@ -31,6 +32,11 @@ class CommandDispatcherTest {
         unmockkAll()
         context = mockk<Context>()
         setupSharedPreferences()
+    }
+
+    @After
+    fun tearDown() {
+        unmockkAll()
     }
 
     private fun setupSharedPreferences() {

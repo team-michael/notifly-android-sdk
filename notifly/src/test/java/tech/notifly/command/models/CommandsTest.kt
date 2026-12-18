@@ -7,15 +7,22 @@ import io.mockk.just
 import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
+import io.mockk.unmockkObject
 import io.mockk.verify
+import io.mockk.verifySequence
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runTest
 import org.junit.Before
 import org.junit.Test
+import tech.notifly.Notifly
+import tech.notifly.command.CommandDispatcher
 import tech.notifly.command.models.SetUserIdCommand
 import tech.notifly.command.models.SetUserIdPayload
+import tech.notifly.command.models.TrackEventCommand
+import tech.notifly.command.models.TrackEventPayload
 import tech.notifly.sdk.NotiflySdkState
 import tech.notifly.sdk.NotiflySdkStateManager
+import tech.notifly.utils.NotiflyLogUtil
 import tech.notifly.utils.NotiflyUserUtil
 
 class CommandsTest {
@@ -58,6 +65,47 @@ class CommandsTest {
         mockkStatic(android.util.Log::class)
         every { android.util.Log.e(any(), any()) } returns 0
         every { android.util.Log.e(any(), any(), any()) } returns 0
+    }
+
+    @Test
+    fun `captures policy before command execution when uploads end disabled`() {
+        assertQueuedEventPolicy(enabledAtExecution = false)
+    }
+
+    @Test
+    fun `captures policy before command execution when uploads end enabled`() {
+        assertQueuedEventPolicy(enabledAtExecution = true)
+    }
+
+    private fun assertQueuedEventPolicy(enabledAtExecution: Boolean) {
+        mockkObject(NotiflyLogUtil)
+        every { NotiflyLogUtil.logEventNonBlocking(any(), any(), any(), any(), any(), any()) } just Runs
+        val previousState = NotiflySdkStateManager.getState()
+        NotiflySdkStateManager.addSdkLifecycleListener(CommandDispatcher)
+        try {
+            NotiflySdkStateManager.setState(NotiflySdkState.NOT_INITIALIZED)
+            Notifly.trackEvent(context, "A")
+            Notifly.setEventLoggingEnabled(false)
+            Notifly.trackEvent(context, "B")
+            CommandDispatcher.dispatch(TrackEventCommand(TrackEventPayload(context, "in_app_message_show", isInternalEvent = true)))
+            Notifly.setEventLoggingEnabled(true)
+            Notifly.trackEvent(context, "C")
+            Notifly.setEventLoggingEnabled(enabledAtExecution)
+
+            verify(exactly = 0) { NotiflyLogUtil.logEventNonBlocking(any(), any(), any(), any(), any(), any()) }
+            NotiflySdkStateManager.setState(NotiflySdkState.READY)
+            verifySequence {
+                NotiflyLogUtil.logEventNonBlocking(context, "A", emptyMap(), null, false, true)
+                NotiflyLogUtil.logEventNonBlocking(context, "B", emptyMap(), null, false, false)
+                NotiflyLogUtil.logEventNonBlocking(context, "in_app_message_show", emptyMap(), null, true, true)
+                NotiflyLogUtil.logEventNonBlocking(context, "C", emptyMap(), null, false, true)
+            }
+        } finally {
+            Notifly.setEventLoggingEnabled(true)
+            NotiflySdkStateManager.removeSdkLifecycleListener(CommandDispatcher)
+            NotiflySdkStateManager.setState(previousState)
+            unmockkObject(NotiflyLogUtil)
+        }
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
