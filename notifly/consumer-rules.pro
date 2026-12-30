@@ -10,3 +10,6 @@
 -keep class tech.notifly.push.FCMBroadcastReceiver { *; }
 -keep class tech.notifly.push.activities.NotificationOpenedActivity { *; }
 -keep class tech.notifly.inapp.NotiflyInAppMessageActivity { *; }
+
+# SLF4J 1.7 falls back to a no-op logger when the app supplies no binding.
+-dontwarn org.slf4j.impl.StaticLoggerBinder

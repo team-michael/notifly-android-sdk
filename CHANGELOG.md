@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.28.1] - 2026-12-30
+
+### Fixed
+
+- Fix R8 release builds for apps without an SLF4J 1.7 binding. The SDK now includes a consumer rule for the optional `org.slf4j.impl.StaticLoggerBinder` class.
+
 ## [1.28.0] - 2026-12-18
 
 ### Added
